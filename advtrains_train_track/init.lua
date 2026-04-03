@@ -666,229 +666,22 @@ minetest.register_craft({
 	}
 })
 
--- Tracks for loading and unloading trains
--- Copyright (C) 2017 Gabriel Pérez-Cerezo <gabriel@gpcf.eu>
-
-local function get_far_node(pos)
-	local node = minetest.get_node(pos)
-	if node.name == "ignore" then
-		minetest.get_voxel_manip():read_from_map(pos, pos)
-		node = minetest.get_node(pos)
-	end
-	return node
-end
-
-
-local function show_fc_formspec(pos,player)
-	local pname = player:get_player_name()
-	if minetest.is_protected(pos,pname) then
-		minetest.chat_send_player(pname, "Position is protected!")
-		return
-	end
-	
-	local meta = minetest.get_meta(pos)
-	local fc = meta:get_string("fc") or ""
-	
-	local form = 'formspec_version[4]'..
-		'size[10,5]'..
-		'label[0.5,0.4;Advtrains Loading/Unloading Track]'..
-		'label[0.5,1.1;Set the code to match against the wagon\'s freight code]'..
-		'label[0.5,1.6;A blank field matches all wagons (default)]'..
-		'label[0.5,2.1;Use code # to disable the track section]'..
-		'field[0.5,3;5.5,1;fc;FC;'..minetest.formspec_escape(fc)..']'..
-		'button[6.5,3;3,1;save;Submit]'
-	minetest.show_formspec(pname, "at_load_unload_"..advtrains.encode_pos(pos), form)
-end
-
-minetest.register_on_player_receive_fields(function(player, formname, fields)
-	local pname = player:get_player_name()
-	local pe = string.match(formname, "^at_load_unload_(............)$")
-	local pos = advtrains.decode_pos(pe)
-	if pos then
-		if minetest.is_protected(pos, pname) then
-			minetest.chat_send_player(pname, "Position is protected!")
-			return
-		end
-		
-		if fields.save then
-			minetest.get_meta(pos):set_string("fc",tostring(fields.fc))
-			minetest.chat_send_player(pname,"Freight code set: "..tostring(fields.fc))
-			show_fc_formspec(pos,player)
-		end
-	end
-end)
-
-local function load_wagon(wagon_id, node_inv, node_fc, unload)
-	local inv_modified = false
-	local w_inv=minetest.get_inventory({type="detached", name="advtrains_wgn_"..wagon_id})
-	if w_inv and w_inv:get_list("box") then
-	
-		local wagon_data = advtrains.wagons[wagon_id]
-		local wagon_fc
-		if wagon_data.fc then
-			if not wagon_data.fcind then wagon_data.fcind = 1 end
-			wagon_fc = tostring(wagon_data.fc[wagon_data.fcind]) or ""
-		end
-		
-		if node_fc == "" or wagon_fc == node_fc then
-			if not unload then
-				for _, item in ipairs(node_inv:get_list("main")) do
-					if w_inv:get_list("box") and w_inv:room_for_item("box", item)  then
-						w_inv:add_item("box", item)
-						node_inv:remove_item("main", item)
-						if item.name ~= "" then inv_modified = true end
-					end
-				end
-			else
-				for _, item in ipairs(w_inv:get_list("box")) do
-					if node_inv:get_list("main") and node_inv:room_for_item("main", item)  then
-						w_inv:remove_item("box", item)
-						node_inv:add_item("main", item)
-						if item.name ~= "" then inv_modified = true end
-					end
-				end
-			end
-		end
-	end
-	return inv_modified
-end
-
-local function load_entire_train(pos, train_id, unload) -- flood load when not in an active area
-	if advtrains.is_node_loaded(pos) then -- leave the loading to the nodetimer if area is loaded
-		return 
-	end
-	local train=advtrains.trains[train_id]
-	local below = get_far_node({x=pos.x, y=pos.y-1, z=pos.z})
-	if not string.match(below.name, "chest") then
-		atprint("this is not a chest! at "..minetest.pos_to_string(pos))
-		return
-	end
-	
-	local node_fc = minetest.get_meta(pos):get_string("fc") or ""
-	if node_fc == "#" then
-		--track section is disabled
-		return
-	end
-	local node_inv = minetest.get_inventory({type="node", pos={x=pos.x, y=pos.y-1, z=pos.z}})
-	if node_inv and train.velocity <= 2 then
-		for _, wagon_id in ipairs(train.trainparts) do
-			load_wagon(wagon_id, node_inv, node_fc, unload)
-		end
-	end
-end
-
-local function load_wagon_on_timer(pos, unload) -- loading ramp when in an active area
-	if not advtrains.is_node_loaded(pos) then -- leave the loading for the flood load function. we're out of area
-		return true -- reset the nodetimer until the node is loaded again
-	end
-	local tid, tidx = advtrains.get_train_at_pos(pos)
-	if not tid or tid == "" then
-		return true
-	end -- no train to load.
-
-	local train = advtrains.trains[tid]
-	local below = get_far_node({x=pos.x, y=pos.y-1, z=pos.z})
-	if not string.match(below.name, "chest") then
-		atprint("this is not a chest! at "..minetest.pos_to_string(pos))
-		return true
-	end
-	local node_fc = minetest.get_meta(pos):get_string("fc") or ""
-	if node_fc == "#" then
-		--track section is disabled
-		return true
-	end
-	local node_inv = minetest.get_inventory({type="node", pos={x=pos.x, y=pos.y-1, z=pos.z}})
-	if node_inv and train.velocity <= 2 then
-		local _, wagon_id, wagon_data = advtrains.get_wagon_at_index(tid, tidx)
-		if wagon_id then
-			local inv_modified = load_wagon(wagon_id, node_inv, node_fc, unload)
-			if inv_modified then
-				if advtrains.wagon_prototypes[advtrains.get_wagon_prototype(wagon_data)].set_textures then
-					local wagon_object = advtrains.wagon_objects[wagon_id]
-					if wagon_object and wagon_data then
-						local ent = wagon_object:get_luaentity()
-						if ent and ent.set_textures then
-							ent:set_textures(wagon_data)
-						end
-					end
-				end
-			end
-		end
-	end
-	return true
-end
-
-local nodetimer_interval = minetest.settings:get("advtrains_loading_track_timer") or 1
-local function start_nodetimer(pos)
-	local timer = minetest.get_node_timer(pos)
-	timer:start(nodetimer_interval)
-end
-
-advtrains.register_tracks("default", {
-	nodename_prefix="advtrains:dtrack_unload",
-	texture_prefix="advtrains_dtrack_unload",
-	models_prefix="advtrains_dtrack",
-	models_suffix=".b3d",
-	shared_texture="advtrains_dtrack_shared_unload.png",
-	description=S("Unloading Track"),
-	formats={},
-	get_additional_definiton = function(def, preset, suffix, rotation)
-		return {
-			after_dig_node=function(pos)
-				advtrains.invalidate_all_paths()
-				advtrains.ndb.clear(pos)
-			end,
-			on_rightclick = function(pos, node, player)
-				show_fc_formspec(pos, player)
-			end,
-			after_place_node = function(pos)
-				advtrains.ndb.update(pos)
-				start_nodetimer(pos)
-			end,
-			on_timer = function(pos)
-				return load_wagon_on_timer(pos, true)
-			end,
-			advtrains = {
-				on_train_enter = function(pos, train_id)
-					load_entire_train(pos, train_id, true)
-				end,
-			},
-		}
-	end
-				     }, advtrains.trackpresets.t_30deg_straightonly)
-advtrains.register_tracks("default", {
-	nodename_prefix="advtrains:dtrack_load",
-	texture_prefix="advtrains_dtrack_load",
-	models_prefix="advtrains_dtrack",
-	models_suffix=".b3d",
-	shared_texture="advtrains_dtrack_shared_load.png",
-	description=S("Loading Track"),
-	formats={},
-	get_additional_definiton = function(def, preset, suffix, rotation)
-		return {
-			after_dig_node=function(pos)
-				advtrains.invalidate_all_paths()
-				advtrains.ndb.clear(pos)
-			end,
-			on_rightclick = function(pos, node, player)
-				show_fc_formspec(pos, player)
-			end,
-			after_place_node = function(pos)
-				advtrains.ndb.update(pos)
-				start_nodetimer(pos)
-			end,
-			on_timer = function(pos)
-				return load_wagon_on_timer(pos, false)
-			end,
-			advtrains = {
-				on_train_enter = function(pos, train_id)
-					load_entire_train(pos, train_id, false)
-				end,
-			},
-		}
-	end
-				     }, advtrains.trackpresets.t_30deg_straightonly)
-
+advtrains.cargo.register_cargo_track(
+	"default",
+	{
+		nodename_prefix = "advtrains:dtrack",
+		texture_prefix = "advtrains_dtrack",
+		models_prefix = "advtrains_dtrack",
+		models_suffix = ".b3d",
+		shared_texture = "advtrains_dtrack_shared",
+		description = {
+			['loading'] = S("Cargo Loading Track"),
+			['unloading'] = S("Cargo Unloading Track")
+		},
+		circular_crafting = true
+	},
+	advtrains.trackpresets.t_30deg_straightonly
+)
 -- mod-dependent crafts
 local loader_core = "default:mese_crystal"  --fallback
 if minetest.get_modpath("basic_materials") then
@@ -907,23 +700,6 @@ minetest.register_craft({
 	},
 })
 loader_core = nil --nil the crafting variable
-
---craft between load/unload tracks
-minetest.register_craft({
-	type="shapeless",
-	output = 'advtrains:dtrack_unload_placer',
-	recipe = {
-		"advtrains:dtrack_load_placer",
-	},
-})
-minetest.register_craft({
-	type="shapeless",
-	output = 'advtrains:dtrack_load_placer',
-	recipe = {
-		"advtrains:dtrack_unload_placer",
-	},
-})
-
 
 if mesecon then
 	advtrains.register_tracks("default", {

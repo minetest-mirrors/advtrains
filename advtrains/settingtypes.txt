@@ -68,3 +68,15 @@ advtrains_forgiving_collision (Forgiving Collision mode) bool false
 #    Enable universal couplers for wagons
 #    If enabled, wagons will bypass the checks that compare the coupler types when coupling.
 advtrains_universal_couplers (Universal Couplers) bool false
+
+#	Maximum distance from the cargo track a chest can be bound
+#	Best kept to a reasonably short distance to prevent instantly teleporting cargo across the server
+advtrains_cargo_track_range (Cargo Track Range) int 10
+
+#	Timeout time from clicking "Link To Chest"
+advtrains_cargo_track_linking_timeout (Cargo Track Linking Timeout) int 20
+
+#	 Set the nodetimer delay for the cargo tracks.
+#	 A longer delay may cause wagons to be missed if the pass over too fast.
+#	 A shorter delay may cause lag as wagons are checked multiple times as they pass over.
+advtrains_cargo_track_timer (Cargo Track Timer) int 1
