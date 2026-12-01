@@ -156,7 +156,7 @@ local function get_formspec(custom_state)
     table.insert(formspec, ";font=mono;font_size=-4]"..
         "style[rc;font=mono]"..
         "tablecolumns[color;text,align=right;text;text,align=center;color;text,width=7;color;text]"..
-        "table[0.5,1.25;19,5;linevar;#ffffff,"..S("LINE,ROUTE,VAR.")..",#ffffff,"..S("OWNER")..",#ffffff,STATUS")
+        "table[0.5,1.25;19,4.5;linevar;#ffffff,"..S("LINE,ROUTE,VAR.")..",#ffffff,"..S("OWNER")..",#ffffff,STATUS")
 
     for _, linevar_def in ipairs(custom_state.linevars) do
         local lv_line, lv_stn, lv_rc = linevar_decompose(linevar_def.name)
@@ -186,20 +186,20 @@ local function get_formspec(custom_state)
         table.insert(formspec, "button[10.5,0.3;3.5,0.75;delete;"..S("Delete Line").."]")
     end
     table.insert(formspec, "button_exit[18.75,0.3;0.75,0.75;close;X]"..
-        "field[0.5,7;1.25,0.75;line;"..S("Line:")..";"..F(custom_state.line).."]"..
-        "field[2,7;1.5,0.75;rc;"..S("Variant:")..";"..F(custom_state.rc).."]"..
-        "field[3.75,7;3,0.75;train_name;"..S("Dest. Display:")..";"..F(custom_state.train_name).."]")
+        "field[0.5,6.5;1.25,0.75;line;"..S("Line:")..";"..F(custom_state.line).."]"..
+        "field[2,6.5;1.5,0.75;rc;"..S("Variant:")..";"..F(custom_state.rc).."]"..
+        "field[3.75,6.5;3,0.75;train_name;"..S("Dest. Display:")..";"..F(custom_state.train_name).."]")
     if pinfo.role ~= "admin" then
-        table.insert(formspec, "label[7,6.75;"..S("Owner:").."\n")
+        table.insert(formspec, "label[7,6.25;"..S("Owner:").."\n")
     else
-        table.insert(formspec, "field[7,7;4,0.75;owner;"..S("Owner:")..";")
+        table.insert(formspec, "field[7,6.5;4,0.75;owner;"..S("Owner:")..";")
     end
     table.insert(formspec, F(custom_state.owner).."]"..
-        "checkbox[11.25,7.25;disable_linevar;"..S("Disable")..";"..custom_state.disable_linevar.."]"..
-        "field[13.5,7;3,0.75;continues;"..S("Continues:")..";"..F(custom_state.continues).."]")
+        "checkbox[11.25,6.75;disable_linevar;"..S("Disable")..";"..custom_state.disable_linevar.."]"..
+        "field[14.5,6.5;3,0.75;continues;"..S("Continues:")..";"..F(custom_state.continues).."]")
 
     if custom_state.message ~= "" then
-        table.insert(formspec, "label[0.5,8.25;"..F(custom_state.message).."]")
+        table.insert(formspec, "label[0.5,7.5;"..F(custom_state.message).."]")
     end
     if selection_index > 1 then
         table.insert(formspec, "button[5,15;4.5,0.75;last_passages;"..S("Last passages").."]"..
@@ -216,30 +216,35 @@ local function get_formspec(custom_state)
         "tooltip[train_name;"..S("Optional field, name of the line as used in departure displays and on timetables.").."]"..
         "tooltip[disable_linevar;"..S("Check to disable the timetable.\nA disabled timetable will not be used for new trains, trains already on the line will finish it.").."]")
 
-    table.insert(formspec, "container[0,8.75]"..
-        "label[0.5,0.25;"..S("Dep.").."]"..
-        "label[2,0.25;"..S("St.Time").."]"..
-        "label[3.5,0.25;"..S("Station Code").."]"..
-        "label[6.25,0.25;"..S("Mode").."]"..
-        "label[11,0.25;"..S("Track").."]"..
-        "label[12.5,0.25;"..S("Position").."]"..
+	-- start station and settings
+	
+	table.insert(formspec, "container[0.5,8.25]"..
+		"label[0,0.4;"..S("Start:").."]"..
+        "field[1.5,0;1.5,0.75;slot_int;"..S("Intv.")..";"..F(custom_state.slot_int).."]"..
+		"field[3,0;1.5,0.75;slot_off;"..S("Offs.")..";"..F(custom_state.slot_off).."]"..
+        "field[4.75,0;2.5,0.75;s01_stn;"..S("Station Code")..";"..F(custom_state.stops[1].stn).."]"..
+        "dropdown[7.5,0;4,0.75;s01_mode;"..S("Normal")..","..S("Hidden (normal)")..";"..custom_state.stops[1].mode..";true]"..
+        "field[11.75,0;1.25,0.75;s01_track;"..S("Track")..";"..F(custom_state.stops[1].track).."]"..
+        "field[13,0;3,0.75;s01_pos;;"..F(custom_state.stops[1].pos).."]"..
+        "label[16.25,0.4;"..F(custom_state.stops[1].label).."]"..
+		"container_end[]")
+
+	-- begin of stops table
+    table.insert(formspec, "container[0.5,9]"..
+        "label[0,0.25;"..S("Dep.").."]"..
+		"label[1.5,0.25;"..S("Plan Dep.").."]"..
+        "label[3.25,0.25;"..S("St.Time").."]"..
+        "label[4.75,0.25;"..S("Station Code").."]"..
+        "label[7.5,0.25;"..S("Mode").."]"..
+        "label[11.75,0.25;"..S("Track").."]"..
+        "label[13,0.25;"..S("Position").."]"..
         "scrollbaroptions[min=0;max=550;arrows=show]"..
         "scrollbar[19,0.5;0.5,5.5;vertical;evl_scroll;"..custom_state.evl_scroll.."]"..
-        "scroll_container[0.5,0.5;18.5,5.5;evl_scroll;vertical]"..
+        "scroll_container[0,0.5;18.5,5;evl_scroll;vertical]"..
         "box[0,0;20,70;#00808040]") -- box[] = pozadí
 
-    -- výchozí zastávka:
-    table.insert(formspec,
-        "label[0.1,0.4;0]"..
-        "field[1.5,0;1.25,0.75;s01_wait;;"..F(custom_state.stops[1].wait).."]"..
-        "field[3,0;2.5,0.75;s01_stn;;"..F(custom_state.stops[1].stn).."]"..
-        "dropdown[5.75,0;4.5,0.75;s01_mode;"..S("Normal")..","..S("Hidden (normal)")..";"..custom_state.stops[1].mode..";true]"..
-        "field[10.5,0;1.25,0.75;s01_track;;"..F(custom_state.stops[1].track).."]"..
-        "field[12,0;3,0.75;s01_pos;;"..F(custom_state.stops[1].pos).."]"..
-        "label[15.25,0.4;"..F(custom_state.stops[1].label).."]")
-
     -- ostatní zastávky:
-    local y_base, y_scale = 0, 1
+    local y_base, y_scale = 0, 0.75
     for i = 2, max_stations do
         local stop = custom_state.stops[i]
         local n
@@ -248,18 +253,24 @@ local function get_formspec(custom_state)
         else
             n = tostring(i)
         end
-        local y = string.format("%f", y_base + (i - 1) * y_scale)
-        local y2 = string.format("%f", y_base + (i - 1) * y_scale + 0.4) -- for a label
+        local y = string.format("%f", y_base + (i - 2) * 2 * y_scale)
+        local y2 = string.format("%f", y_base + (i - 2) * 2 * y_scale + 0.4) -- for a label
         table.insert(formspec,
-            "field[0,"..y..";1.25,0.75;s"..n.."_dep;;"..F(stop.dep).."]"..
-            "field[1.5,"..y..";1.25,0.75;s"..n.."_wait;;"..F(stop.wait).."]"..
-            "field[3,"..y..";2.5,0.75;s"..n.."_stn;;"..F(stop.stn).."]"..
-            "dropdown[5.75,"..y..";4.5,0.75;s"..n..
+			"label[0,"..y2..";"..F(stop.dep).."]"..
+            "field[1.5,"..y..";1.5,0.75;s"..n.."_dep;;"..F(stop.dep).."]"..
+            "field[3.25,"..y..";1.25,0.75;s"..n.."_wait;;"..F(stop.wait).."]"..
+            "field[4.75,"..y..";2.5,0.75;s"..n.."_stn;;"..F(stop.stn).."]"..
+            "dropdown[7.5,"..y..";4,0.75;s"..n..
                 "_mode;"..S("Normal")..","..S("Request Stop (experimental)")..","..S("Hidden")..","..S("Inactive")..","..S("Terminus")..","..S("Terminus (hidden)")..","..
             S("Terminus (continuing)")..";"..stop.mode..";true]"..
-            "field[10.5,"..y..";1.25,0.75;s"..n.."_track;;"..F(stop.track).."]"..
-            "field[12,"..y..";3,0.75;s"..n.."_pos;;"..F(stop.pos).."]"..
-            "label[15.25,"..y2..";"..F(stop.label).."]")
+            "field[11.75,"..y..";1.25,0.75;s"..n.."_track;;"..F(stop.track).."]"..
+            "field[13,"..y..";3,0.75;s"..n.."_pos;;"..F(stop.pos).."]"..
+            "label[16.25,"..y2..";"..F(stop.label).."]")
+		y = y + y_scale
+		y2 = y2 + y_scale
+		table.insert(formspec,
+			"label[1.5,"..y2..";>-->]"..
+            "field[2.5,"..y..";1.25,0.75;s"..n.."_wait;;"..F(stop.wait).."]")
     end
 
     table.insert(formspec,
@@ -350,6 +361,8 @@ local function custom_state_set_selection_index(custom_state, new_selection_inde
         if custom_state.continues ~= "" then
             custom_state.continues = custom_state.continues.."/"..(current_linevar.continue_rc or "")
         end
+		custom_state.slot_int = current_linevar.slot_int or 60
+		custom_state.slot_off = current_linevar.slot_off or 0
     else
         custom_state.line = ""
         custom_state.rc = ""
@@ -357,6 +370,8 @@ local function custom_state_set_selection_index(custom_state, new_selection_inde
         custom_state.owner = custom_state.player_name
         custom_state.disable_linevar = "false"
         custom_state.continues = ""
+		custom_state.slot_int = 60
+		custom_state.slot_off = 0
     end
     custom_state.owner = prihlasovaci_na_zobrazovaci(custom_state.owner)
     custom_state.compiled_linevar = nil
@@ -568,6 +583,11 @@ local function formspec_callback(custom_state, player, formname, fields)
     for _, key in ipairs({"line", "rc", "train_name", "owner", "continues"}) do
         if fields[key] then
             custom_state[key] = fields[key]
+        end
+    end
+	for _, key in ipairs({"slot_int", "slot_off"}) do
+        if tonumber(fields[key]) then
+            custom_state[key] = math.floor(tonumber(fields[key]))
         end
     end
     for i, stop in ipairs(custom_state.stops) do
