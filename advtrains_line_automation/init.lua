@@ -26,9 +26,9 @@ local S = advtrains.lines.translate
 
 dofile(modpath.."ch_functions.lua")
 dofile(modpath.."railwaytime.lua")
+dofile(modpath.."scheduler.lua")
 dofile(modpath.."line_functions.lua")
 dofile(modpath.."line_editor.lua")
-dofile(modpath.."scheduler.lua")
 dofile(modpath.."station_editor.lua")
 dofile(modpath.."stoprail.lua")
 --dofile(modpath.."station_announcement.lua") -- not yet working

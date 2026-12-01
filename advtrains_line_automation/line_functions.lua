@@ -739,11 +739,6 @@ function al.on_train_enter(pos, train_id, train, index)
     local atc_command = "B0 W O"..stdata.doors -- stop and open doors
 		..(stdata.kick and "K" or "") -- potentially kick passengers out
 		..(stdata.reverse and "R" or "") -- reverse if requested
-		.." D"..wait.." " -- wait for the requested time (TODO: replace this by a RWT scheduler at some point!)
-		.." A1 "..(stdata.waitsig and "G " or " ") -- enable ARS again and potentially wait for signal
-		..(stdata.keepopen and "" or "OC") -- close doors, unless keepopen was set
-		.." D"..trn_door_delay -- wait for the door delay
-		.." S"..(stdata.speed or "M") -- depart with specified speed
 							
     advtrains.atc.train_set_command(train, atc_command, true)
 
@@ -769,7 +764,46 @@ function al.on_train_enter(pos, train_id, train, index)
         train.text_inside = get_station_name(stn)
         -- core.after(wait, function() train.text_inside = "" end)
     end
+	
+	-- schedule departure
+	advtrains.lines.sched.enqueue(
+		planned_departure,
+		"sttrack_depart",
+		{pos = pos, train_id = train_id},
+		pe, 1)
+	
 end
+
+-- new function to trigger train departure, instead of handling it via the delay
+function al.do_depart(evtdata)
+	local pos, train_id = evtdata.pos, evtdata.train_id
+	local train = advtrains.trains[train_id]
+	if not train then
+		atwarn("Train",train_id,"scheduled for departure at",pos,"does not exist")
+		return
+	end
+	local pe = advtrains.encode_pos(pos)
+    local stdata = advtrains.lines.stops[pe]
+    if stdata == nil then
+        return -- neplatná zastávka
+    end
+    if not check_selector_ars(train, stdata) then
+		return -- does not consider stop pos here
+    end
+
+	-- have train depart using ATC
+	local trn_door_delay = math.ceil(train.door_operation_time or 1) -- must round to whole number
+    local atc_command = "A1 "
+		..(stdata.waitsig and "G " or " ") -- enable ARS again and potentially wait for signal
+		..(stdata.keepopen and "" or "OC") -- close doors, unless keepopen was set
+		.." D"..trn_door_delay -- wait for the door delay
+		.." S"..(stdata.speed or "M") -- depart with specified speed
+		
+	advtrains.atc.train_set_command(train, atc_command, true)
+
+end
+
+advtrains.lines.sched.register_callback("sttrack_depart", al.do_depart)
 
 function al.on_train_leave(pos, train_id, train, index)
     local pe = advtrains.encode_pos(pos)
