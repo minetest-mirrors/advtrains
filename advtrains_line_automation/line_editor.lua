@@ -2,6 +2,8 @@ local def
 local F = minetest.formspec_escape
 local ch_core = advtrains.lines.ch_core
 local S = advtrains.lines.translate
+local rwt = advtrains.lines.rwt
+
 --[[
 Jednoduchá funkce, která vyhodnotí condition jako podmínku
 a podle výsledku vrátí buď true_result, nebo false_result.
@@ -255,6 +257,11 @@ local function get_formspec(custom_state)
         end
         local y = string.format("%f", y_base + (i - 2) * 2 * y_scale)
         local y2 = string.format("%f", y_base + (i - 2) * 2 * y_scale + 0.4) -- for a label
+		table.insert(formspec,
+			"label[1.5,"..y2..";>-->]"..
+            "field[2.5,"..y..";1.25,0.75;s"..n.."_jtime;;"..F(stop.jtime).."]")
+		y = y + y_scale
+		y2 = y2 + y_scale
         table.insert(formspec,
 			"label[0,"..y2..";"..F(stop.dep).."]"..
             "field[1.5,"..y..";1.5,0.75;s"..n.."_dep;;"..F(stop.dep).."]"..
@@ -266,11 +273,6 @@ local function get_formspec(custom_state)
             "field[11.75,"..y..";1.25,0.75;s"..n.."_track;;"..F(stop.track).."]"..
             "field[13,"..y..";3,0.75;s"..n.."_pos;;"..F(stop.pos).."]"..
             "label[16.25,"..y2..";"..F(stop.label).."]")
-		y = y + y_scale
-		y2 = y2 + y_scale
-		table.insert(formspec,
-			"label[1.5,"..y2..";>-->]"..
-            "field[2.5,"..y..";1.25,0.75;s"..n.."_wait;;"..F(stop.wait).."]")
     end
 
     table.insert(formspec,
@@ -330,8 +332,9 @@ local function custom_state_set_selection_index(custom_state, new_selection_inde
         local stop = linevar_stops[i]
         if stop ~= nil then
             stops[i] = {
-                dep = tostring(assert(stop.dep)),
+                dep = stop.dep and rwt.i_str(stop.dep, true) or "",
                 wait = tostring(stop.wait or 10),
+				jtime = tostring(stop.jtime or 30),
                 stn = assert(stop.stn),
                 mode = mode_to_formspec(i, stop.mode),
                 track = stop.track or "",
@@ -342,6 +345,7 @@ local function custom_state_set_selection_index(custom_state, new_selection_inde
             stops[i] = {
                 dep = ifthenelse(i == 1, "0", ""),
                 wait = "10",
+				jtime = "",
                 stn = "",
                 mode = 1,
                 track = "",
@@ -361,8 +365,8 @@ local function custom_state_set_selection_index(custom_state, new_selection_inde
         if custom_state.continues ~= "" then
             custom_state.continues = custom_state.continues.."/"..(current_linevar.continue_rc or "")
         end
-		custom_state.slot_int = current_linevar.slot_int or 60
-		custom_state.slot_off = current_linevar.slot_off or 0
+		custom_state.slot_int = rwt.i_str(current_linevar.slot_int or 60, true)
+		custom_state.slot_off = rwt.i_str(current_linevar.slot_off or 0, true)
     else
         custom_state.line = ""
         custom_state.rc = ""
@@ -444,67 +448,62 @@ local function custom_state_compile_linevar(custom_state)
     -- Zkontrolovat zastávky:
     local errcount = 0
     local finalcount = 0
-    local dep_to_index = {}
     for i, stop in ipairs(assert(custom_state.stops)) do
         local good_label
         stop.label = ""
-        if stop.dep == "" then
-            -- přeskočit
-        elseif not stop.dep:match("^[0-9][0-9]*$") then
-            errcount = errcount + 1
-            stop.label = color_red..S("Incorrect departure time format!")
-        elseif tonumber(stop.dep) < 0 or tonumber(stop.dep) > 3600 then
-            errcount = errcount + 1
-            stop.label = color_red..S("Departure time must lie within 0-3600 seconds!")
-        elseif dep_to_index[tonumber(stop.dep)] ~= nil then
-            errcount = errcount + 1
-            stop.label = color_red..S("Duplicate departure time!")
-        else
-            dep_to_index[tonumber(stop.dep)] = i
-            if stop.stn == "" or stations[stop.stn] == nil or stations[stop.stn].name == nil then
-                errcount = errcount + 1
-                stop.label = color_red..S("Unknown station code!")
-            elseif stop.stn:find("[/|\\]") then
-                errcount = errcount + 1
-                stop.label = color_red..S("Station code must not contain '/', '|' or '\\'!")
-            elseif stop.track:len() > 16 then
-                errcount = errcount + 1
-                stop.label = color_red..S("Line name must not exceed 16 characters!")
-            elseif stop.pos ~= "" and not stop.pos:match("^[-0-9][0-9]*,[-0-9][0-9]*,[-0-9][0-9]*$") then
-                errcount = errcount + 1
-                stop.label = color_red..S("Incorrect format for stop position!")
-            elseif stop.pos:len() > 22 then
-                errcount = errcount + 1
-                stop.label = color_red..S("Stop position must not exceed 22 characters!")
-            else
-                -- v pořádku:
-                local new_stop = {
-                    stn = stop.stn,
-                    dep = tonumber(stop.dep),
-                }
-                local new_mode = mode_from_formspec(i, stop.mode)
-                if new_mode ~= nil then
-                    new_stop.mode = new_mode
-                    if i > 1 and (new_mode == MODE_FINAL or new_mode == MODE_FINAL_CONTINUE or new_mode == MODE_FINAL_HIDDEN) then
-                        finalcount = finalcount + 1
-                    end
-                end
-                if stop.pos ~= "" then
-                    new_stop.pos = stop.pos
-                end
-                if stop.track ~= "" then
-                    new_stop.track = stop.track
-                end
-                local new_wait = tonumber(stop.wait)
-                if new_wait ~= nil and new_wait == math.floor(new_wait) and new_wait >= 0 and new_wait <= 3600 then
-                    new_stop.wait = new_wait
-                end
-                table.insert(stops, new_stop)
-                if stop.stn ~= "" then
-                    stop.label = color_green.."= "..assert(stations[stop.stn].name)
-                end
-            end
-        end
+        
+		if stop.stn == "" then
+			-- not in use, continue
+		else
+			if stations[stop.stn] == nil or stations[stop.stn].name == nil then
+				errcount = errcount + 1
+				stop.label = color_red..S("Unknown station code!")
+			elseif stop.stn:find("[/|\\]") then
+				errcount = errcount + 1
+				stop.label = color_red..S("Station code must not contain '/', '|' or '\\'!")
+			elseif stop.track:len() > 16 then
+				errcount = errcount + 1
+				stop.label = color_red..S("Line name must not exceed 16 characters!")
+			elseif stop.pos ~= "" and not stop.pos:match("^[-0-9][0-9]*,[-0-9][0-9]*,[-0-9][0-9]*$") then
+				errcount = errcount + 1
+				stop.label = color_red..S("Incorrect format for stop position!")
+			elseif stop.pos:len() > 22 then
+				errcount = errcount + 1
+				stop.label = color_red..S("Stop position must not exceed 22 characters!")
+			else
+				-- v pořádku:
+				local new_stop = {
+					stn = stop.stn,
+					dep = rwt.parse_i(stop.dep),
+					-- when this fails dep becomes nil, and it will auto-calculate
+				}
+				local new_mode = mode_from_formspec(i, stop.mode)
+				if new_mode ~= nil then
+					new_stop.mode = new_mode
+					if i > 1 and (new_mode == MODE_FINAL or new_mode == MODE_FINAL_CONTINUE or new_mode == MODE_FINAL_HIDDEN) then
+						finalcount = finalcount + 1
+					end
+				end
+				if stop.pos ~= "" then
+					new_stop.pos = stop.pos
+				end
+				if stop.track ~= "" then
+					new_stop.track = stop.track
+				end
+				local new_wait = tonumber(stop.wait)
+				if new_wait ~= nil and new_wait == math.floor(new_wait) and new_wait >= 0 and new_wait <= 3600 then
+					new_stop.wait = new_wait
+				end
+				local new_jtime = tonumber(stop.jtime)
+				if new_jtime ~= nil and new_jtime == math.floor(new_jtime) and new_jtime >= 0 and new_jtime <= rwt.CYCLE then
+					new_stop.jtime = new_jtime
+				end
+				table.insert(stops, new_stop)
+				if stop.stn ~= "" then
+					stop.label = color_green.."= "..assert(stations[stop.stn].name)
+				end
+			end
+		end
     end
     if errcount > 0 then
         return false, S("@1 errors while checking line setup!", errcount)
@@ -512,7 +511,6 @@ local function custom_state_compile_linevar(custom_state)
     if finalcount == 0 then
         return false, S("Line setup must contain at least 1 terminus stop!")
     end
-    table.sort(stops, function(a, b) return a.dep < b.dep end)
 
     local index_vychozi, index_cil
     for i, stop in ipairs(stops) do
@@ -527,6 +525,18 @@ local function custom_state_compile_linevar(custom_state)
             break
         end
     end
+	
+	local slot_int = rwt.parse_i(custom_state.slot_int)
+	if not slot_int or slot_int <= 0 or slot_int > rwt.CYCLE then
+		return false, S("Start departure interval must be a valid railway time, not negative and not more than 24 hours!")
+	end
+	local slot_off = rwt.parse_i(custom_state.slot_off)
+	if not slot_off or slot_off < 0 then
+		return false, S("Start departure offset must be a valid railway time and not negative!")
+	end
+	if slot_off > slot_int then
+		return false, S("Start departure offset must not be greater than the interval!")
+	end
 
     custom_state.compiled_linevar = {
         name = line.."/"..stops[1].stn.."/"..rc,
@@ -536,6 +546,8 @@ local function custom_state_compile_linevar(custom_state)
         continue_rc = "",
         index_vychozi = index_vychozi,
         index_cil = index_cil,
+		slot_int = slot_int,
+		slot_off = slot_off,
     }
     if train_name ~= "" then
         custom_state.compiled_linevar.train_name = train_name
@@ -580,14 +592,9 @@ local function formspec_callback(custom_state, player, formname, fields)
         end
     end
     -- fields:
-    for _, key in ipairs({"line", "rc", "train_name", "owner", "continues"}) do
+    for _, key in ipairs({"line", "rc", "train_name", "owner", "continues", "slot_int", "slot_off"}) do
         if fields[key] then
             custom_state[key] = fields[key]
-        end
-    end
-	for _, key in ipairs({"slot_int", "slot_off"}) do
-        if tonumber(fields[key]) then
-            custom_state[key] = math.floor(tonumber(fields[key]))
         end
     end
     for i, stop in ipairs(custom_state.stops) do
@@ -796,8 +803,7 @@ local function lp_formspec_callback(custom_state, player, formname, fields)
 end
 
 show_last_passages_formspec = function(player, linevar_def, selected_linevar)
-	local rwt = advtrains.lines.rwt
-    local formspec = {
+	local formspec = {
         "formspec_version[6]"..
         "size[20,10]"..
         "label[0.5,0.6;",

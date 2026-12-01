@@ -415,6 +415,25 @@ function al.get_stop_description(stop_data, next_stop_data)
     end
 end
 
+-- calculate the departure time relative to the slot start
+-- looks backwards and adds travel times until it finds a defined departure time
+function al.get_relative_dep_time(linevar_def, index)
+	local stops = linevar_def.stops
+	local offset = 0
+	local i = index
+	while i > 1 do
+		if stops[i].dep then
+			-- departure time explicitly specified
+			return stops[i].dep + offset
+		end
+		-- add journey time and go one stop backwards
+		offset = offset + (stops[i].jtime or 30)
+		i = i - 1
+	end
+	-- we're now at the starting stop (stops[1])
+	return offset
+end
+
 --[[
     Není-li zpoždění k dispozici, vrací {text = ""}, jinak vrací:
     {
@@ -428,8 +447,9 @@ function al.get_delay_description(line_status, linevar_def, rwtime)
     if linevar_def == nil then
         return {text = ""}
     end
-    local stops = linevar_def.stops
-    local expected_departure = rwt.add(line_status.linevar_dep, assert(stops[line_status.linevar_index]).dep)
+	local dep_time = al.get_relative_dep_time(linevar_def, line_status.linevar_index)
+	local stops = linevar_def.stops
+    local expected_departure = rwt.add(line_status.linevar_dep, dep_time)
     local real_departure = line_status.linevar_last_dep
     local delay = rwt.diff(expected_departure, real_departure)
 
@@ -441,7 +461,8 @@ function al.get_delay_description(line_status, linevar_def, rwtime)
             else
                 local mode = stops[i].mode
                 if mode == nil or mode ~= MODE_DISABLED then
-                    expected_departure_next = rwt.add(line_status.linevar_dep, stops[i].dep)
+                    local dep_time_i = al.get_relative_dep_time(linevar_def, i)
+					expected_departure_next = rwt.add(line_status.linevar_dep, dep_time_i)
                     break
                 end
             end
@@ -1012,7 +1033,8 @@ local function predict_train_continue(line, stn, rc, departure, result)
         local stdata = advtrains.lines.stations[stop.stn]
         if stop.mode == MODE_FINAL or stop.mode == MODE_FINAL_CONTINUE or stop.mode == MODE_FINAL_HIDDEN then
             -- koncová zastávka
-            local arr = rwt.add(departure, stop.dep)
+			local rel_dep = al.get_relative_dep_time(linevar_def, index)
+            local arr = rwt.add(departure, dep_time)
             local record = {
                 stn = assert(stop.stn),
                 track = stop.track or "",
@@ -1027,7 +1049,8 @@ local function predict_train_continue(line, stn, rc, departure, result)
             return
         elseif stop.mode ~= MODE_DISABLED then
             -- mezilehlá zastávka
-            local dep = rwt.add(departure, stop.dep)
+			local rel_dep = al.get_relative_dep_time(linevar_def, index)
+            local dep = rwt.add(departure, rel_dep)
             table.insert(result, {
                 stn = assert(stop.stn),
                 track = stop.track or "",
@@ -1102,7 +1125,8 @@ function al.predict_train(line_status, linevar_def, rwtime, allow_continue)
         local stdata = advtrains.lines.stations[stop.stn]
         if stop.mode == MODE_FINAL or stop.mode == MODE_FINAL_CONTINUE or stop.mode == MODE_FINAL_HIDDEN then
             -- koncová zastávka
-            local arr = rwt.add(rwt.add(departure, stop.dep), delay)
+			local rel_dep = al.get_relative_dep_time(linevar_def, index)
+            local arr = rwt.add(rwt.add(departure, rel_dep), delay)
             local record = {
                 stn = assert(stop.stn),
                 track = stop.track or "",
@@ -1121,7 +1145,8 @@ function al.predict_train(line_status, linevar_def, rwtime, allow_continue)
             break
         elseif stop.mode ~= MODE_DISABLED then
             -- mezilehlá zastávka
-            local dep = rwt.add(rwt.add(departure, stop.dep), delay)
+			local rel_dep = al.get_relative_dep_time(linevar_def, index)
+            local dep = rwt.add(rwt.add(departure, rel_dep), delay)
             table.insert(result, {
                 stn = assert(stop.stn),
                 track = stop.track or "",
