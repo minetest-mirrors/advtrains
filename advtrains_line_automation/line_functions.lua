@@ -59,9 +59,9 @@ end
 al.get_station_name = get_station_name
 
 --[[
-    -- Vrací index následujícího výskytu 'stn' v seznamu zastávek podle linevar_def.
-    -- Vrací i skryté zastávky, ale ne vypnuté.
-    -- Je-li linevar_def == nil nebo stn == nil nebo stn == "", vrací nil.
+    -- Returns the index of the next occurrence of 'stn' in the list of stops according to linevar_def. 
+	-- Includes hidden stops, but not disabled ones. 
+	-- Returns nil if linevar_def == nil, stn == nil, or stn == "".
     - line_status = table
     - linevar_def = table or nil
     - stn = string
@@ -128,10 +128,9 @@ local function line_start(train, stn, departure_rwtime, linevar)
 end
 
 --[[
-    Vrací:
-    - "true", pokud má vlak zastavit
-    - nil, pokud zastavit nemá
-    - "on_request", pokud má zastavit na znamení, ale znamení zatím nebylo dáno
+    - "true", train stops normally or stop has been requested
+    - nil, train drives through
+    - "on_request", request stop station, but stop has not been requested - slow down but immediately depart on enter
 ]]
 local function should_stop(pos, stdata, train)
     if stdata == nil or stdata.stn == nil then
@@ -154,15 +153,12 @@ local function should_stop(pos, stdata, train)
         end
         if stop.mode ~= nil and stop.mode == MODE_REQUEST_STOP then
             if ls.stop_request ~= nil then
-                debug_print("Vlak "..train.id.." zastaví na zastávce na znamení.")
                 return "true"
             else
-                debug_print("Vlak "..train.id.." možná zastaví na zastávce na znamení.")
                 return "on_request"
             end
         end
         return "true"
-        -- TODO: zastávky na znamení
     else
 		-- train not on a timetable
         local ars = stdata.ars
@@ -634,36 +630,39 @@ function al.on_train_enter(pos, train_id, train, index)
     if not check_selector_ars(train, stdata) then
 		return -- does not consider stop pos here
     end
+	
+	-- HANDLE ARRIVAL --
     
+	-- record entry on line status
     local stn = stdata.stn or ""
     local rwtime = assert(rwt.now())
     local ls, linevar_def = al.get_line_status(train)
-    local next_index
+    local this_index
     if stn ~= "" then
         if linevar_def ~= nil then
-            next_index = find_next_index(ls, linevar_def, stn)
+            this_index = find_next_index(ls, linevar_def, stn)
         end
         ls.last_enter = {stn = stn, encpos = pe, rwtime = rwtime}
-        debug_print("Vlak "..train_id.." zaznamenán: "..stn.." "..core.pos_to_string(pos).." @ "..rwt.t_str(rwtime))
     end
+	
+	-- check if the train should stop
     local should_stop_result = should_stop(pos, stdata, train)
     if should_stop_result == nil then
-        debug_print("Vlak "..train_id.." projel zastávkou "..stn)
         return
     elseif should_stop_result == "on_request" then
-        -- projetí zastávky na znamení
-        debug_print("Vlak "..train_id.." projel zastávkou na znamení "..stn)
-        if linevar_def ~= nil and next_index ~= nil then
-            local stop_def = assert(linevar_def.stops[next_index])
+		-- request stop and not requested. immediately depart on shortcut and consider through stop
+        if linevar_def ~= nil and this_index ~= nil then
+			-- TODO: check if this still works as intended
+            local stop_def = assert(linevar_def.stops[this_index])
             if stop_def.mode == nil or stop_def.mode ~= MODE_REQUEST_STOP then
                 error("Internal error: mode "..MODE_REQUEST_STOP.." expected, but the real mode is "..tostring(stop_def.mode).."!")
             end
             assert(stn ~= "")
-            record_skipped_stops(train_id, linevar_def, ls.linevar_index, next_index)
-            ls.linevar_index = next_index
+            record_skipped_stops(train_id, linevar_def, ls.linevar_index, this_index)
+            ls.linevar_index = this_index
             ls.linevar_last_dep = rwtime -- u zastávky na znamení se průjezd počítá jako odjezd
             ls.linevar_last_stn = stn
-            local next_stop_index, next_stop_data = al.get_next_stop(linevar_def, next_index)
+            local next_stop_index, next_stop_data = al.get_next_stop(linevar_def, this_index)
             train.text_inside = al.get_stop_description(nil, linevar_def.stops[next_stop_index or 0])
             -- ATC command:
             local atc_command = "A1 S" ..(stdata.speed or "M")
@@ -672,119 +671,126 @@ function al.on_train_enter(pos, train_id, train, index)
         return
     end
 
-    -- naplánovat čas odjezdu
-    local wait = tonumber(stdata.wait) or 0
-    local interval = nil
-    if stdata.dep_mode=="interval" or stdata.dep_mode=="ttbegin" then -- TODO: in ttbegin case, the interval should come from tt not from rail
-		interval = stdata.interval
-	end
-    local last_dep = stdata.last_dep -- posl. odjezd z této zastávkové koleje
-
-    if interval ~= nil and last_dep ~= nil then
-        if rwt.is_after(last_dep, rwtime) then
-            last_dep = rwtime
-        end
-        local ioffset = stdata.ioffset or 0
-        local normal_dep = rwt.add(rwtime, wait)
-        local next_dep = rwt.next_rpt(last_dep, interval, ioffset)
-        if rwt.is_before(normal_dep, next_dep) then
-            -- core.log("action", "[INFO] The train "..train_id.." will wait for "..(next_dep - normal_dep).." additional seconds due to interval at "..core.pos_to_string(pos)..".")
-            wait = wait + rwt.diff(normal_dep, next_dep)
-        -- else -- will wait normal time
-        end
-    end
-    local planned_departure = rwt.add(rwtime, wait)
-    debug_print("Vlak "..train_id.." zastavil na "..stn.." a odjede za "..wait.." sekund ("..rwt.t_str(planned_departure)..").")
-    stdata.last_dep = planned_departure -- naplánovaný čas odjezdu
-    stdata.last_wait = wait -- naplánovaná doba čekání
     ls.standing_at = pe
-    if linevar_def == nil or next_index == nil or (linevar_def.stops[next_index].mode or MODE_NORMAL) ~= MODE_HIDDEN then
-        -- zrušit stop_request, pokud jsme nezastavili na skryté zastávce:
+	
+    if linevar_def == nil or this_index == nil or (linevar_def.stops[this_index].mode or MODE_NORMAL) ~= MODE_HIDDEN then
+        -- reset request-stop flag
         ls.stop_request = nil
     end
 
     local can_start_line
-    local had_linevar = linevar_def ~= nil
     if linevar_def == nil then
-        -- nelinkový vlak
+        -- not on timetable
         can_start_line = true
-    elseif next_index ~= nil then
-        -- linkový vlak zastavil na své řádné zastávce
+    elseif this_index ~= nil then
+        -- on timetable, handle stop record keeping
         assert(stn ~= "") -- dopravna musí mít kód
-        local stop_def = assert(linevar_def.stops[next_index])
-        debug_print("Vlak "..train_id.." je linkový vlak ("..ls.linevar..") a zastavil na své pravidelné zastávce "..stn.." (index = "..next_index..")")
-        record_skipped_stops(train_id, linevar_def, ls.linevar_index, next_index)
+        local stop_def = assert(linevar_def.stops[this_index])
+        record_skipped_stops(train_id, linevar_def, ls.linevar_index, this_index)
         local stop_smode = simple_modes[stop_def.mode or 0]
         if stop_smode == MODE_NORMAL then
-            -- mezilehlá zastávka
+            -- intermediate station
             can_start_line = false
-            ls.linevar_index = next_index
-            ls.linevar_last_dep = planned_departure
+            ls.linevar_index = this_index
+            ls.linevar_last_arr = rwtime
+			ls.linevar_last_dep = nil -- reset departure time
             ls.linevar_last_stn = stn
-            debug_print("Jde o mezilehlou zastávku.")
-            local next_stop_index, next_stop_data = al.get_next_stop(linevar_def, next_index)
-            train.text_inside = al.get_stop_description(linevar_def.stops[next_index], linevar_def.stops[next_stop_index or 0])
+            
+			local next_stop_index, next_stop_data = al.get_next_stop(linevar_def, this_index)
+            train.text_inside = al.get_stop_description(linevar_def.stops[this_index], linevar_def.stops[next_stop_index or 0])
         else
-            -- koncová zastávka
+            -- terminus station
             can_start_line = stop_def.mode == MODE_FINAL_CONTINUE
             core.log("action", "Train "..train_id.." arrived at the final station "..stop_def.stn.." of linevar "..ls.linevar.." after "..rwt.diff(ls.linevar_dep, rwtime).." seconds.")
-            debug_print("Vlak "..train_id.." skončil jízdu na lince "..ls.linevar..", může pokračovat na jinou linku: "..(can_start_line and "ihned" or "na příští zastávce"))
-            train.text_inside = al.get_stop_description(linevar_def.stops[next_index])
+            train.text_inside = al.get_stop_description(linevar_def.stops[this_index])
             local current_passage = current_passages[train_id]
             if current_passage ~= nil then
-                current_passage[next_index] = rwtime
+                current_passage[this_index] = rwtime
                 current_passages[train_id] = nil
             end
+			-- remove train from current timetable
             al.cancel_linevar(train)
-            -- vyplnit linevar_past:
-            if train.line ~= nil and train.line ~= "" then
-                local past_linevar = assert(linevar_def.name)
-                local past_line = al.linevar_decompose(past_linevar)
-                ls.linevar_past = {
-                    line = assert(past_line),
-                    linevar = past_linevar,
-                    station = stn,
-                    arrival = rwtime,
-                }
-            end
+            -- record linevar_past:
+            local past_linevar = assert(linevar_def.name)
+            ls.linevar_past = {
+                linevar = past_linevar,
+                station = stn,
+                arrival = rwtime,
+            }
         end
     else
-        -- linkový vlak zastavil na neznámé zastávce (nemělo by nastat)
+        -- train is misguided?
         core.log("warning", "Train "..train_id.." of linevar '"..ls.linevar.."' stopped at unknown station '"..stn.."' at "..core.pos_to_string(pos).."!")
-        debug_print("Vlak "..train_id.." je linkový vlak ("..ls.linevar.."), ale zastavil na sobě neznámé zastávce "..stn..", což by se nemělo stát.")
         can_start_line = false
     end
 
-    -- ATC příkaz
+    -- send ATC to stop train
     local trn_door_delay = math.ceil(train.door_operation_time or 1) -- must round to whole number
     local atc_command = "B0 W O"..stdata.doors -- stop and open doors
+		-- TODO: K and R need to be overridable from the timetable
 		..(stdata.kick and "K" or "") -- potentially kick passengers out
 		..(stdata.reverse and "R" or "") -- reverse if requested
 							
     advtrains.atc.train_set_command(train, atc_command, true)
+	
+	-- HANDLE DEPARTURE
 
-    -- začít novou linku?
+	-- calculate basic departure time just based on the stop time
+	local min_wait = stdata.wait
+	if linevar_def and this_index and linevar_def.stops[this_index].wait then
+		min_wait = linevar_def.stops[this_index].wait
+	end
+	local planned_departure = rwt.add(rwtime, min_wait)
+	
+    -- If possible to begin timetable, and the local rail has settings
     if can_start_line and stdata.dep_mode == "ttbegin" then
 		-- if train may start a new line and departure mode is set to ttbegin, set the new linevar
 		if line_start(train, stn, planned_departure, stdata.tt_begin_linevar) then
-			debug_print("Vlak "..train_id.." zahájil jízdu na nové lince ("..ls.linevar..") ze stanice "..stn..".")
-			core.log("action", "Train "..train_id.." started a route with linevar '"..ls.linevar.."' at station '"..stn.."'.")
 			train.text_inside = get_station_name(stn)
 			assert(ls.linevar)
+			-- update local variables with new linevar def and this_index
 			linevar_def = assert(al.try_get_linevar_def(ls.linevar))
-			local next_stop_index, next_stop_data = al.get_next_stop(linevar_def, 1)
+			this_index = 1
+			
+			local next_stop_index, next_stop_data = al.get_next_stop(linevar_def, this_index)
 			if next_stop_index ~= nil then
 				train.text_inside = train.text_inside.."\n"..S("Next stop: ")..get_station_name(next_stop_data.stn)
 				if next_stop_data.mode ~= nil and next_stop_data.mode == MODE_REQUEST_STOP then
 					train.text_inside = train.text_inside..S(" (on request)")
 				end
 			end
+			
+			-- find out the next available departure slot
+			planned_departure, t_cyc, t_slot = rwt.next_rpt(planned_departure, linevar_def.slot_int or 60, linevar_def.slot_off or 0)
+			
+			train.text_inside = train.text_inside.."\n"..S("Departure: @1", rwt.t_str(planned_departure, 1))
+			
+			core.log("action", "Train "..train_id.." starting route '"..ls.linevar.."' at station '"..stn..
+				"', departure "..rwt.t_str(planned_departure).." on slot "..t_cyc.."/"..t_slot)
+			
+		else
+			atwarn("Train", train.id, "was unable to start linevar ", ls.linevar, "at", pos)
+			return
 		end
-    elseif not had_linevar and ls.linevar == nil then
-        -- vlak, který nebyl a stále není linkový:
+	elseif linevar_def and this_index and linevar_def.stops[this_index].dep then
+		-- wait at least until specified departure time
+		local sched_dep = rwt.add(ls.linevar_dep, linevar_def.stops[this_index].dep)
+		if rwt.is_after(sched_dep, planned_departure) then
+			planned_departure = sched_dep
+			train.text_inside = train.text_inside.."\n"..S("Departure: @1", rwt.t_str(planned_departure, 1))
+		end
+	elseif not linevar_def and stdata.dep_mode == "interval" then
+		-- not on timetable, and interval mode is selected in station
+		planned_departure = rwt.next_rpt(planned_departure, stdata.interval or 60, stdata.ioffset or 0)
+		train.text_inside = get_station_name(stn).."\n"..S("Departure: @1", rwt.t_str(planned_departure, 1))
+	elseif not linevar_def and ls.linevar == nil then
         train.text_inside = get_station_name(stn)
-        -- core.after(wait, function() train.text_inside = "" end)
     end
+	
+	-- record departure time
+	if linevar_def then
+		ls.linevar_last_dep = planned_departure
+	end
 	
 	-- schedule departure
 	advtrains.lines.sched.enqueue(
@@ -812,6 +818,7 @@ function al.do_depart(evtdata)
 		return -- does not consider stop pos here
     end
 
+	local rwtime = rwt.now()
 	-- have train depart using ATC
 	local trn_door_delay = math.ceil(train.door_operation_time or 1) -- must round to whole number
     local atc_command = "A1 "
@@ -838,7 +845,6 @@ function al.on_train_leave(pos, train_id, train, index)
 
     if stn ~= "" then
         ls.last_leave = {stn = stn, encpos = pe, rwtime = rwtime}
-        debug_print("Vlak "..train_id.." zaznamenán na odjezdu: "..stn.." "..core.pos_to_string(pos).." @ "..rwt.t_str(rwtime))
     end
 
     if ls.standing_at == pe then
@@ -849,24 +855,12 @@ function al.on_train_leave(pos, train_id, train, index)
             linevar_def.stops[ls.linevar_index] == nil or
             (linevar_def.stops[ls.linevar_index].mode or MODE_NORMAL) ~= MODE_HIDDEN
         then
-            ls.stop_request = nil -- zrušit stop_request při odjezdu ze zastávky, pokud není nekoncová skrytá
+            ls.stop_request = nil -- reset request stop flag
         end
-        if stn ~= "" then
-            debug_print("Vlak "..train_id.." odjel ze zastávky "..stn)
-            if ls.linevar_last_dep ~= nil and rwt.is_after(ls.linevar_last_dep, rwtime) then
-                debug_print("Vlak "..train_id.." předčasně odjel z dopravny "..stn.." (zbývalo "..rwt.diff(rwtime, ls.linevar_last_dep).." sekund)")
-                ls.linevar_last_dep = rwtime -- předčasný odjezd
-                if ls.linevar_index == 1 then
-                    ls.linevar_dep = rwtime
-                end
-            end
-        else
-            debug_print("Vlak "..train_id.." odjel z anonymní zastávky "..core.pos_to_string(pos)..".")
-        end
+        
         train.text_inside = ""
         if linevar_def ~= nil then
             -- linkový vlak:
-            debug_print("Linkový vlak "..train_id.." odjel ze zastávky s indexem "..ls.linevar_index)
             if ls.linevar_index == 1 then
                 -- odjezd z výchozí zastávky:
                 local new_passage = {rwtime}
