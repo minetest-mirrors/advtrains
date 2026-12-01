@@ -263,7 +263,8 @@ local function get_formspec(custom_state)
 		y = y + y_scale
 		y2 = y2 + y_scale
         table.insert(formspec,
-			"label[0,"..y2..";"..F(stop.dep).."]"..
+			"label[0,"..(y2-0.25)..";"..F(stop.calc_dep).."]"..
+			"label[0,"..(y2+0.25)..";"..F(stop.calc_dep_abs).."]"..
             "field[1.5,"..y..";1.5,0.75;s"..n.."_dep;;"..F(stop.dep).."]"..
             "field[3.25,"..y..";1.25,0.75;s"..n.."_wait;;"..F(stop.wait).."]"..
             "field[4.75,"..y..";2.5,0.75;s"..n.."_stn;;"..F(stop.stn).."]"..
@@ -331,7 +332,12 @@ local function custom_state_set_selection_index(custom_state, new_selection_inde
     for i = 1, max_stations do
         local stop = linevar_stops[i]
         if stop ~= nil then
+			-- note: current_linevar is always defined here because otherwise stops would be empty and it wouldnt go into the if
+			local calc_dep = advtrains.lines.get_relative_dep_time(current_linevar, i)
+			local calc_dep_abs = rwt.i_sec(current_linevar.slot_off) + rwt.i_sec(calc_dep)
             stops[i] = {
+				calc_dep = calc_dep and rwt.i_str(calc_dep) or "",
+				calc_dep_abs = calc_dep_abs and rwt.i_str(calc_dep_abs, true) or "",
                 dep = stop.dep and rwt.i_str(stop.dep, true) or "",
                 wait = tostring(stop.wait or 10),
 				jtime = tostring(stop.jtime or 30),
@@ -343,6 +349,8 @@ local function custom_state_set_selection_index(custom_state, new_selection_inde
             }
         else
             stops[i] = {
+				calc_dep = "",
+				calc_dep_abs = "",
                 dep = ifthenelse(i == 1, "0", ""),
                 wait = "10",
 				jtime = "",
