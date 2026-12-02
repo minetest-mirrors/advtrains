@@ -124,6 +124,10 @@ local function line_start(train, stn, departure_rwtime, linevar)
     ls.linevar_last_stn = stn
     ls.linevar_past = nil
     train.text_outside = al.get_line_display(linevar_def)
+	if linevar_def.recording == true then
+		linevar_def.recording = train.id
+		core.log("action", "Timetable recording: Train "..train.id.." of line '"..linevar.."' starts recording at '"..stn.."'")
+	end
     return true
 end
 
@@ -144,6 +148,10 @@ local function should_stop(pos, stdata, train)
     end
     -- jde o linkový vlak?
     if linevar_def ~= nil then
+		if linevar_def.recording == train.id then
+			-- always stop if it is the recording train
+			return "true"
+		end
         if next_index == nil then
             return nil
         end
@@ -602,12 +610,18 @@ end
 
 local function record_skipped_stops(train_id, linevar_def, linevar_index, next_index)
     assert(linevar_def)
+	local is_recording = linevar_def.recording == train_id
     if next_index > linevar_index + 1 then
         local skipped_stops = {}
         for i = linevar_index + 1, next_index - 1 do
-            local mode = linevar_def.stops[i].mode or MODE_NORMAL
-            if mode ~= MODE_DISABLED then
-                table.insert(skipped_stops, linevar_def.stops[i].stn)
+		local mode = linevar_def.stops[i].mode or MODE_NORMAL
+			if mode ~= MODE_DISABLED then
+				table.insert(skipped_stops, linevar_def.stops[i].stn)
+			end
+			if is_recording then
+				-- in recording mode, set the stop to disabled always
+				linevar_def.stops[i].mode = MODE_DISABLED
+				core.log("action", "Timetable recording: Train "..train_id.." of line '"..linevar_def.name.."' skipped stop at '"..linevar_def.stops[i].stn.."', set to disabled")
             end
         end
         if #skipped_stops > 0 then
@@ -651,6 +665,7 @@ function al.on_train_enter(pos, train_id, train, index)
         return
     elseif should_stop_result == "on_request" then
 		-- request stop and not requested. immediately depart on shortcut and consider through stop
+		-- note this branch is never taken for recording train because for these should_stop always gives true
         if linevar_def ~= nil and this_index ~= nil then
 			-- TODO: check if this still works as intended
             local stop_def = assert(linevar_def.stops[this_index])
@@ -679,6 +694,7 @@ function al.on_train_enter(pos, train_id, train, index)
     end
 
     local can_start_line
+	local is_recording = (linevar_def ~= nil and linevar_def.recording == train_id)
     if linevar_def == nil then
         -- not on timetable
         can_start_line = true
@@ -687,6 +703,12 @@ function al.on_train_enter(pos, train_id, train, index)
         assert(stn ~= "") -- dopravna musí mít kód
         local stop_def = assert(linevar_def.stops[this_index])
         record_skipped_stops(train_id, linevar_def, ls.linevar_index, this_index)
+		if is_recording and ls.last_depart then
+			-- record jtime
+			local jtime = rwt.diff(ls.last_depart.rwtime, rwtime)
+			linevar_def.stops[this_index].jtime = jtime
+			core.log("action", "Timetable recording: Train "..train_id.." of line '"..linevar_def.name.."' recorded travel time to '"..stn.."' = "..jtime)
+		end
         local stop_smode = simple_modes[stop_def.mode or 0]
         if stop_smode == MODE_NORMAL then
             -- intermediate station
@@ -710,6 +732,11 @@ function al.on_train_enter(pos, train_id, train, index)
             end
 			-- remove train from current timetable
             al.cancel_linevar(train)
+			-- stop recording for the line
+			if is_recording then
+				linevar_def.recording = nil
+				core.log("action", "Timetable recording: Train "..train_id.." of line '"..linevar_def.name.."' reached the terminus and stopped recording.")
+			end
             -- record linevar_past:
             local past_linevar = assert(linevar_def.name)
             ls.linevar_past = {
@@ -720,7 +747,31 @@ function al.on_train_enter(pos, train_id, train, index)
         end
     else
         -- train is misguided?
-        core.log("warning", "Train "..train_id.." of linevar '"..ls.linevar.."' stopped at unknown station '"..stn.."' at "..core.pos_to_string(pos).."!")
+		if is_recording then
+			-- insert new station here, using the settings from the stop rail
+			this_index = ls.linevar_index + 1
+			local jtime = 1
+			if ls.last_depart then
+				jtime = rwt.diff(ls.last_depart.rwtime, rwtime)
+			end
+			local new_stop = {
+				jtime = jtime,
+				stn = stn,
+				wait = stdata.wait or 10,
+			}
+			table.insert(linevar_def.stops, this_index, new_stop)
+			core.log("action", "Timetable recording: Train "..train_id.." of line '"..linevar_def.name.."' recorded a new stop '"..stn.."' at index "..this_index..", travel time = "..jtime)
+			-- treat the newly added stop as the current one
+			ls.linevar_index = this_index
+            ls.linevar_last_arr = rwtime
+			ls.linevar_last_dep = nil -- reset departure time
+            ls.linevar_last_stn = stn
+			
+			local next_stop_index, next_stop_data = al.get_next_stop(linevar_def, this_index)
+            train.text_inside = al.get_stop_description(linevar_def.stops[this_index], linevar_def.stops[next_stop_index or 0])
+		else
+			core.log("warning", "Train "..train_id.." of linevar '"..ls.linevar.."' stopped at unknown station '"..stn.."' at "..core.pos_to_string(pos).."!")
+		end
         can_start_line = false
     end
 
@@ -761,7 +812,8 @@ function al.on_train_enter(pos, train_id, train, index)
 			end
 			
 			-- find out the next available departure slot
-			planned_departure, t_cyc, t_slot = rwt.next_rpt(planned_departure, linevar_def.slot_int or 60, linevar_def.slot_off or 0)
+			local pldslot, t_cyc, t_slot = rwt.next_rpt(planned_departure, linevar_def.slot_int or 60, linevar_def.slot_off or 0)
+			planned_departure = pldslot
 			
 			train.text_inside = train.text_inside.."\n"..S("Departure: @1", rwt.t_str(planned_departure, 1))
 			
@@ -818,7 +870,14 @@ function al.do_depart(evtdata)
 		return -- does not consider stop pos here
     end
 
+	local stn = stdata.stn or ""
+    local ls, linevar_def = al.get_line_status(train)
 	local rwtime = rwt.now()
+	
+	if stn ~= "" then
+        ls.last_depart = {stn = stn, encpos = pe, rwtime = rwtime} -- so far only used by TT recording. Passages still use the on_leave callback below
+    end
+	
 	-- have train depart using ATC
 	local trn_door_delay = math.ceil(train.door_operation_time or 1) -- must round to whole number
     local atc_command = "A1 "

@@ -1,3 +1,52 @@
+--[[ Linevar (timetable) editor
+A linevar is contained in the definition of the station ( -> advtrains.lines.stations[stnName]).
+linevars = {
+	["LG/Orgp/"] = {
+		continue_line = "LG", -- currently not used
+		continue_rc = "Hik", -- currently not used
+		index_cil = 4,
+		index_vychozi = 1,
+		name = "LG/Orgp/",
+		owner = "singleplayer",
+		slot_int = 60, -- initial departure time interval
+		slot_off = 60, -- initial departure time offset
+		stops = {
+			{ -- stops[1] is always the starting station
+				dep = 0, -- always 0
+				jtime = 30, -- travel time to the next station on the timetable
+				stn = "Orgp",
+				track = "3", -- only used for timetable display
+				wait = 10, -- minimum wait time at the station
+			},
+			{
+				-- if dep is omitted, it amounts to the last specified dep or the beginning of the line + the cumulated
+				-- travel and wait times
+				jtime = 30, -- travel time to the next station on the timetable
+				stn = "Van",
+				wait = 10,
+			},
+			{
+				jtime = 30,
+				stn = "Log",
+				wait = 10,
+			},
+			{
+				dep = 130, -- if dep is explicitly specified it overrides the time calculated from jtime
+				jtime = 30,
+				mode = 6, -- stop mode, in this case terminus(continuing)
+				stn = "Hik",
+				track = "1",
+				wait = 10,
+			},
+		},
+		train_name = "via Vannde", -- the "departure display" field on the formspec
+		recording = true|<trainID> -- whether timetable is being recorded (a train tracks jtime and the order of stations):
+			-- true: recording is requested but no train has started the line yet
+			-- <trainID>: the specified train is recording for this line
+	},
+},
+]]--
+
 local def
 local F = minetest.formspec_escape
 local ch_core = advtrains.lines.ch_core
@@ -197,8 +246,19 @@ local function get_formspec(custom_state)
         table.insert(formspec, "field[7,6.5;4,0.75;owner;"..S("Owner:")..";")
     end
     table.insert(formspec, F(custom_state.owner).."]"..
-        "checkbox[11.25,6.75;disable_linevar;"..S("Disable")..";"..custom_state.disable_linevar.."]"..
-        "field[14.5,6.5;3,0.75;continues;"..S("Continues:")..";"..F(custom_state.continues).."]")
+        "checkbox[10.5,6.75;disable_linevar;"..S("Disable")..";"..custom_state.disable_linevar.."]"..
+        "field[13,6.5;3,0.75;continues;"..S("Continues:")..";"..F(custom_state.continues).."]")
+	if has_rights_to_open_variant then
+        table.insert(formspec, "button[16.25,6.5;3.5,0.75;record;")
+		if custom_state.recording == true then
+			table.insert(formspec, S("Rec: next train"))
+		elseif custom_state.recording then
+			table.insert(formspec, S("Rec: @1", custom_state.recording))
+		else
+			table.insert(formspec, S("Record..."))
+		end
+		table.insert(formspec, "]")
+    end
 
     if custom_state.message ~= "" then
         table.insert(formspec, "label[0.5,7.5;"..F(custom_state.message).."]")
@@ -375,6 +435,7 @@ local function custom_state_set_selection_index(custom_state, new_selection_inde
         end
 		custom_state.slot_int = rwt.i_str(current_linevar.slot_int or 60, true)
 		custom_state.slot_off = rwt.i_str(current_linevar.slot_off or 0, true)
+		custom_state.recording = current_linevar.recording
     else
         custom_state.line = ""
         custom_state.rc = ""
@@ -607,7 +668,7 @@ local function formspec_callback(custom_state, player, formname, fields)
     end
     for i, stop in ipairs(custom_state.stops) do
         local prefix = string.format("s%02d_", i)
-        for _, key in ipairs({"dep", "wait", "stn", "track", "pos"}) do
+        for _, key in ipairs({"dep", "wait", "stn", "track", "pos", "jtime"}) do
             local value = fields[prefix..key]
             if value then
                 stop[key] = value
@@ -775,6 +836,19 @@ local function formspec_callback(custom_state, player, formname, fields)
             show_last_passages_formspec(player, selected_linevar_def, assert(selected_linevar_def.name))
             return
         end
+	elseif fields.record then
+        local linevar_def = try_get_linevar_def(custom_state.linevars[(custom_state.selection_index or 1) - 1].name)
+        if linevar_def then
+			if linevar_def.recording then
+				-- cancel recording
+				linevar_def.recording = nil
+			else
+				-- start recording
+				linevar_def.recording = true
+			end
+			custom_state.recording = linevar_def.recording
+			update_formspec = true
+		end
     end
 
 	if update_formspec then
