@@ -529,7 +529,6 @@ core.register_chatcommand("station_editor", def)
 ]]
 
 local all_stations_record = {stn = "", fs = S("(select station)"), name_fs = ""}
-local is_visible_mode = assert(advtrains.lines.is_visible_mode)
 
 -- refresh custom_state.stops according to custom_state.linevar
 local function jr_refresh_stops(custom_state, stn_to_select)
@@ -547,7 +546,7 @@ local function jr_refresh_stops(custom_state, stn_to_select)
 		else
 			local stops = linevar_def.stops
 			for linevar_index, stop_data in ipairs(linevar_def.stops) do
-				if is_visible_mode(stop_data.mode) then
+				if not stop_data.hidden then
 					local r = {
 						stn = assert(stop_data.stn),
 						name_fs = F(advtrains.lines.get_station_name(stop_data.stn)),
@@ -628,7 +627,7 @@ local function get_linevars_by_filter(stn_filter, track_filter)
 					local line, stn, line_fs, target_fs, status_fs
 					if
 						stop_data.stn == stn_filter and
-						is_visible_mode(stop_data.mode) and
+						not stop_data.hidden and
 						(track_filter == nil or track_filter == stop_data.track)
 					then
 						if not initialized then

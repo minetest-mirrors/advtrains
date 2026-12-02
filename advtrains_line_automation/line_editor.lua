@@ -29,6 +29,7 @@ linevars = {
 				jtime = 30,
 				stn = "Log",
 				wait = 10,
+				hidden = true, -- stop is not shown in timetable display
 			},
 			{
 				dep = 130, -- if dep is explicitly specified it overrides the time calculated from jtime
@@ -71,13 +72,11 @@ end
 
 local max_stations = 60
 
-local MODE_NORMAL = 0 -- normální zastávka (výchozí nebo mezilehlá)
-local MODE_REQUEST_STOP = 1 -- zastávka na znamení (mezilehlá)
-local MODE_HIDDEN = 2 -- skrytá zastávka (výchozí nebo mezilehlá)
-local MODE_DISABLED = 3 -- vypnutá zastávka (mezilehlá nebo koncová)
-local MODE_FINAL = 4 -- koncová zastávka (linka zde jízdu končí)
-local MODE_FINAL_HIDDEN = 5 -- koncová zastávka skrytá
-local MODE_FINAL_CONTINUE = 6 -- koncová zastávka (vlak pokračuje jako jiná linka)
+local MODE_NORMAL = 0 -- Normal stop
+local MODE_REQUEST_STOP = 1 -- Stop on request
+local MODE_PASS = 3 -- Pass station, never stops, only timetable point
+local MODE_FINAL = 4 -- Final stop of the line. Has now also the meaning of "continue"
+local MODE_PASS_AFTER = 7 -- Pass station, stops only if ahead of scheduled time
 
 local color_red = core.get_color_escape_sequence("#ff0000")
 local color_green = core.get_color_escape_sequence("#00ff00")
@@ -265,7 +264,7 @@ local function get_formspec(custom_state)
     end
     if selection_index > 1 then
         table.insert(formspec, "button[5,15;4.5,0.75;last_passages;"..S("Last passages").."]"..
-        "tooltip[last_passages;Zobrazí přehled časů několika posledních jízd na dané variantě linky.]")
+        "tooltip[last_passages;"..S("Show last trains on this line").."]")
     end
     if has_rights_to_open_variant then
         table.insert(formspec, "button[10,15;4.5,0.75;save;"..
@@ -285,9 +284,8 @@ local function get_formspec(custom_state)
         "field[1.5,0;1.5,0.75;slot_int;"..S("Intv.")..";"..F(custom_state.slot_int).."]"..
 		"field[3,0;1.5,0.75;slot_off;"..S("Offs.")..";"..F(custom_state.slot_off).."]"..
         "field[4.75,0;2.5,0.75;s01_stn;"..S("Station Code")..";"..F(custom_state.stops[1].stn).."]"..
-        "dropdown[7.5,0;4,0.75;s01_mode;"..S("Normal")..","..S("Hidden (normal)")..";"..custom_state.stops[1].mode..";true]"..
         "field[11.75,0;1.25,0.75;s01_track;"..S("Track")..";"..F(custom_state.stops[1].track).."]"..
-        "field[13,0;3,0.75;s01_pos;;"..F(custom_state.stops[1].pos).."]"..
+        "checkbox[13,0.25;s01_hidden;"..S("Hide")..";"..custom_state.stops[1].hidden.."]"..
         "label[16.25,0.4;"..F(custom_state.stops[1].label).."]"..
 		"container_end[]")
 
@@ -299,7 +297,7 @@ local function get_formspec(custom_state)
         "label[4.75,0.25;"..S("Station Code").."]"..
         "label[7.5,0.25;"..S("Mode").."]"..
         "label[11.75,0.25;"..S("Track").."]"..
-        "label[13,0.25;"..S("Position").."]"..
+        "label[13,0.25;"..S("Options").."]"..
         "scrollbaroptions[min=0;max=550;arrows=show]"..
         "scrollbar[19,0.5;0.5,5.5;vertical;evl_scroll;"..custom_state.evl_scroll.."]"..
         "scroll_container[0,0.5;18.5,5;evl_scroll;vertical]"..
@@ -329,10 +327,12 @@ local function get_formspec(custom_state)
             "field[3.25,"..y..";1.25,0.75;s"..n.."_wait;;"..F(stop.wait).."]"..
             "field[4.75,"..y..";2.5,0.75;s"..n.."_stn;;"..F(stop.stn).."]"..
             "dropdown[7.5,"..y..";4,0.75;s"..n..
-                "_mode;"..S("Normal")..","..S("Request Stop (experimental)")..","..S("Hidden")..","..S("Inactive")..","..S("Terminus")..","..S("Terminus (hidden)")..","..
-            S("Terminus (continuing)")..";"..stop.mode..";true]"..
+                "_mode;"..S("Normal")..","..S("Request Stop")..","..S("Pass")..","..S("Terminus")..","..
+				--S("Passing (await dep. time)")..","..
+				";"..stop.mode..";true]"..
             "field[11.75,"..y..";1.25,0.75;s"..n.."_track;;"..F(stop.track).."]"..
-            "field[13,"..y..";3,0.75;s"..n.."_pos;;"..F(stop.pos).."]"..
+			"checkbox[13,"..y2..";s"..n.."_hidden;"..S("Hide")..";"..stop.hidden.."]"..
+            "checkbox[15,"..y2..";s"..n.."_reverse;"..S("Rev")..";"..stop.reverse.."]"..
             "label[16.25,"..y2..";"..F(stop.label).."]")
     end
 
@@ -348,26 +348,21 @@ local function get_formspec(custom_state)
 	return table.concat(formspec)
 end
 
-local mode_from_formspec_map = {MODE_NORMAL, MODE_REQUEST_STOP, MODE_HIDDEN, MODE_DISABLED, MODE_FINAL, MODE_FINAL_HIDDEN, MODE_FINAL_CONTINUE}
+local mode_from_formspec_map = {MODE_NORMAL, MODE_REQUEST_STOP, MODE_PASS, MODE_FINAL, MODE_PASS_AFTER}
 local mode_to_formspec_map = table.key_value_swap(mode_from_formspec_map)
 
 local function mode_to_formspec(i, raw_mode)
-    if i == 1 then
-        return ifthenelse(raw_mode ~= nil and raw_mode == MODE_HIDDEN, 2, 1)
-    elseif raw_mode == nil then
-        return 1
+    if raw_mode == nil then
+        return mode_to_formspec_map[MODE_NORMAL]
     else
-        return mode_to_formspec_map[raw_mode] or 1
+		local mode = advtrains.lines.legacy_mode_translation[raw_mode]
+		return mode_to_formspec_map[mode] or 1
     end
 end
 
 local function mode_from_formspec(i, fs_mode)
-    if i == 1 then
-        return ifthenelse(fs_mode == 2, MODE_HIDDEN, nil)
-    else
-        local result = mode_from_formspec_map[fs_mode]
-        return ifthenelse(result ~= nil and result ~= MODE_NORMAL, result, nil)
-    end
+    local result = mode_from_formspec_map[fs_mode]
+    return ifthenelse(result ~= nil and result ~= MODE_NORMAL, result, nil)
 end
 
 local function custom_state_set_selection_index(custom_state, new_selection_index)
@@ -404,7 +399,8 @@ local function custom_state_set_selection_index(custom_state, new_selection_inde
                 stn = assert(stop.stn),
                 mode = mode_to_formspec(i, stop.mode),
                 track = stop.track or "",
-                pos = stop.pos or "",
+                hidden = stop.hidden and "true" or "false",
+				reverse = stop.reverse and "true" or "false",
                 label = "",
             }
         else
@@ -417,7 +413,8 @@ local function custom_state_set_selection_index(custom_state, new_selection_inde
                 stn = "",
                 mode = 1,
                 track = "",
-                pos = "",
+                hidden = "false",
+				reverse = "false",
                 label = "",
             }
         end
@@ -533,12 +530,6 @@ local function custom_state_compile_linevar(custom_state)
 			elseif stop.track:len() > 16 then
 				errcount = errcount + 1
 				stop.label = color_red..S("Line name must not exceed 16 characters!")
-			elseif stop.pos ~= "" and not stop.pos:match("^[-0-9][0-9]*,[-0-9][0-9]*,[-0-9][0-9]*$") then
-				errcount = errcount + 1
-				stop.label = color_red..S("Incorrect format for stop position!")
-			elseif stop.pos:len() > 22 then
-				errcount = errcount + 1
-				stop.label = color_red..S("Stop position must not exceed 22 characters!")
 			else
 				-- v pořádku:
 				local new_stop = {
@@ -549,12 +540,9 @@ local function custom_state_compile_linevar(custom_state)
 				local new_mode = mode_from_formspec(i, stop.mode)
 				if new_mode ~= nil then
 					new_stop.mode = new_mode
-					if i > 1 and (new_mode == MODE_FINAL or new_mode == MODE_FINAL_CONTINUE or new_mode == MODE_FINAL_HIDDEN) then
+					if i > 1 and (new_mode == MODE_FINAL) then
 						finalcount = finalcount + 1
 					end
-				end
-				if stop.pos ~= "" then
-					new_stop.pos = stop.pos
 				end
 				if stop.track ~= "" then
 					new_stop.track = stop.track
@@ -566,6 +554,12 @@ local function custom_state_compile_linevar(custom_state)
 				local new_jtime = tonumber(stop.jtime)
 				if new_jtime ~= nil and new_jtime == math.floor(new_jtime) and new_jtime >= 0 and new_jtime <= rwt.CYCLE then
 					new_stop.jtime = new_jtime
+				end
+				if stop.hidden and stop.hidden=="true" then
+					new_stop.hidden = true
+				end
+				if stop.reverse and stop.reverse=="true" then
+					new_stop.reverse = true
 				end
 				table.insert(stops, new_stop)
 				if stop.stn ~= "" then
@@ -583,14 +577,13 @@ local function custom_state_compile_linevar(custom_state)
 
     local index_vychozi, index_cil
     for i, stop in ipairs(stops) do
-        local mode = stop.mode or MODE_NORMAL
-        if mode ~= MODE_DISABLED and mode ~= MODE_HIDDEN and mode ~= MODE_FINAL_HIDDEN then
+        if not stop.hidden then
             if index_vychozi == nil then
                 index_vychozi = i
             end
             index_cil = i
         end
-        if mode == MODE_FINAL or mode == MODE_FINAL_CONTINUE or mode == MODE_FINAL_HIDDEN then
+        if stop.mode == MODE_FINAL then
             break
         end
     end
@@ -636,7 +629,7 @@ end
 
 local function formspec_callback(custom_state, player, formname, fields)
     local reload_stations, update_formspec = false, false
-    -- print("DEBUG: "..dump2({custom_state = custom_state, formname = formname, fields = fields}))
+    --atwarn("DEBUG: "..dump2({custom_state = custom_state, formname = formname, fields = fields}))
 
 	if fields.quit then
 		return
@@ -652,8 +645,8 @@ local function formspec_callback(custom_state, player, formname, fields)
     if fields.disable_linevar then
         custom_state.disable_linevar = fields.disable_linevar
     end
-    -- dropdowns:
-    for i = 1, max_stations do
+    -- dropdowns (note, mode dropdown doesnt exist for start station anymore)
+    for i = 2, max_stations do
         local id = string.format("s%02d_mode", i)
         local n = tonumber(fields[id])
         if n ~= nil then
@@ -668,10 +661,20 @@ local function formspec_callback(custom_state, player, formname, fields)
     end
     for i, stop in ipairs(custom_state.stops) do
         local prefix = string.format("s%02d_", i)
-        for _, key in ipairs({"dep", "wait", "stn", "track", "pos", "jtime"}) do
+		-- text fields
+        for _, key in ipairs({"dep", "wait", "stn", "track", "jtime"}) do
             local value = fields[prefix..key]
             if value then
                 stop[key] = value
+            end
+        end
+		-- checkboxes
+		for _, key in ipairs({"hidden", "reverse"}) do
+            local value = fields[prefix..key]
+			-- note: checkboxes are still only sent when they are changed
+			-- thus only update if value is not nil
+            if value then
+                stop[key] = value=="true" and "true" or "false"
             end
         end
     end

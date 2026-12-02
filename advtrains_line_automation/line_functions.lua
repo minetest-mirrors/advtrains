@@ -4,23 +4,23 @@ local rwt = assert(advtrains.lines.rwt)
 -- Get current translator
 local S = advtrains.lines.translate
 
-local MODE_NORMAL = 0 -- normální zastávka (výchozí nebo mezilehlá)
-local MODE_REQUEST_STOP = 1 -- zastávka na znamení (mezilehlá)
-local MODE_HIDDEN = 2 -- skrytá zastávka (výchozí nebo mezilehlá)
-local MODE_DISABLED = 3 -- vypnutá zastávka (mezilehlá nebo koncová)
-local MODE_FINAL = 4 -- koncová zastávka (linka zde jízdu končí)
-local MODE_FINAL_HIDDEN = 5 -- koncová zastávka skrytá
-local MODE_FINAL_CONTINUE = 6 -- koncová zastávka (vlak pokračuje jako jiná linka)
+local MODE_NORMAL = 0 -- Normal stop
+local MODE_REQUEST_STOP = 1 -- Stop on request
+local MODE_PASS = 3 -- Pass station, never stops, only timetable point
+local MODE_FINAL = 4 -- Final stop of the line. Has now also the meaning of "continue"
+local MODE_PASS_AFTER = 7 -- Pass station, stops only if ahead of scheduled time
 
-local simple_modes = {
+local legacy_mode_translation = {
     [MODE_NORMAL] = MODE_NORMAL,
-    [MODE_REQUEST_STOP] = MODE_NORMAL,
-    [MODE_HIDDEN] = MODE_NORMAL,
-    [MODE_DISABLED] = MODE_DISABLED,
+    [MODE_REQUEST_STOP] = MODE_REQUEST_STOP,
+    [2] = MODE_NORMAL, -- formerly MODE_HIDDEN
+    [MODE_PASS] = MODE_PASS,
     [MODE_FINAL] = MODE_FINAL,
-    [MODE_FINAL_HIDDEN] = MODE_FINAL,
-    [MODE_FINAL_CONTINUE] = MODE_FINAL,
+    [5] = MODE_FINAL, -- formerly MODE_FINAL_HIDDEN
+    [6] = MODE_FINAL, -- formerly MODE_FINAL_CONTINUE
+	[MODE_PASS_AFTER] = MODE_PASS_AFTER,
 }
+al.legacy_mode_translation = legacy_mode_translation
 
 local current_passages = {--[[
     [train_id] = {
@@ -74,7 +74,7 @@ local function find_next_index(line_status, linevar_def, stn)
         if line_status.linevar_index < #stops then
             for i = line_status.linevar_index + 1, #stops do
                 local stop = stops[i]
-                if stop.stn == stn and (stop.mode or MODE_NORMAL) ~= MODE_DISABLED then
+                if stop.stn == stn then
                     return i
                 end
             end
@@ -138,33 +138,40 @@ end
 ]]
 local function should_stop(pos, stdata, train)
     if stdata == nil or stdata.stn == nil then
-        return nil -- neplatná data
+        return nil -- no data
     end
-    local stn = assert(stdata.stn) -- zastávka stále může být anonymní
+    local stn = assert(stdata.stn) -- make sure station is set
 	local ls, linevar_def = al.get_line_status(train)
     local next_index
     if stn ~= "" then
         next_index = find_next_index(ls, linevar_def, stn)
     end
-    -- jde o linkový vlak?
+    -- is train on line?
     if linevar_def ~= nil then
-		if linevar_def.recording == train.id then
-			-- always stop if it is the recording train
-			return "true"
-		end
-        if next_index == nil then
-            return nil
+		if next_index == nil then
+            if linevar_def.recording == train.id then
+				-- recording train will stop and add this station into the timetable
+				return "true"
+			end
+			-- otherwise ignore the station
+			return nil
         end
+		
         local stop = assert(linevar_def.stops[next_index])
-        if stop.pos ~= nil and stop.pos ~= string.format("%d,%d,%d", pos.x, pos.y, pos.z) then
-            return nil
-        end
-        if stop.mode ~= nil and stop.mode == MODE_REQUEST_STOP then
+		local smode = stop.mode and legacy_mode_translation[stop.mode] or MODE_NORMAL
+        if smode == MODE_NORMAL or smode == MODE_FINAL then
+			return "true"
+		elseif smode == MODE_REQUEST_STOP then
             if ls.stop_request ~= nil then
                 return "true"
             else
                 return "on_request"
             end
+		elseif smode == MODE_PASS then
+            return nil
+		elseif smode == MODE_PASS_AFTER then
+			atwarn("TODO: PASS_AFTER mode not yet implemented!")
+            return nil
         end
         return "true"
     else
@@ -218,7 +225,7 @@ function al.get_stop_names(linevar_def, start_index)
         end
         for i = start_index, #stops do
             local stop = stops[i]
-            if stop.mode == nil or (stop.mode ~= MODE_HIDDEN and stop.mode ~= MODE_FINAL_HIDDEN and stop.mode ~= MODE_DISABLED) then
+			if not stop.hidden then
                 local station = stations[stop.stn]
                 if station ~= nil and station.name ~= nil and station.name ~= "" then
                     table.insert(result, station.name)
@@ -262,8 +269,8 @@ function al.get_last_stop(linevar_def, allow_hidden_stops)
         local stops = linevar_def.stops[result]
         for i = linevar_def.index_cil, #stops do
             local stop = stops[i]
-            local mode = stop.mode
-            if mode == MODE_FINAL or mode == MODE_FINAL_CONTINUE or mode == MODE_FINAL_HIDDEN then
+            local smode = stop.mode and legacy_mode_translation[stop.mode] or MODE_NORMAL
+            if smode == MODE_FINAL then
                 return i, stop
             end
         end
@@ -286,8 +293,7 @@ function al.get_prev_stop(linevar_def, current_index, allow_hidden_stops)
     assert(current_index)
     if current_index > 1 then
         for i = current_index - 1, 1, -1 do
-            local mode = stops[i].mode
-            if mode == nil or (mode ~= MODE_DISABLED and ((mode ~= MODE_HIDDEN and mode ~= MODE_FINAL_HIDDEN) or allow_hidden_stops)) then
+            if allow_hidden_stops or not stops[i].hidden then
                 return i, stops[i]
             end
         end
@@ -305,8 +311,7 @@ function al.get_next_stop(linevar_def, current_index, allow_hidden_stops)
     assert(current_index)
     if current_index < #stops then
         for i = current_index + 1, #stops do
-            local mode = stops[i].mode
-            if mode == nil or (mode ~= MODE_DISABLED and ((mode ~= MODE_HIDDEN and mode ~= MODE_FINAL_HIDDEN) or allow_hidden_stops)) then
+            if allow_hidden_stops or not stops[i].hidden then
                 return i, stops[i]
             end
         end
@@ -327,11 +332,11 @@ function al.get_terminus(linevar_def, current_index, allow_hidden_stops)
     local r_i, r_stop
     if current_index < #stops then
         for i = current_index + 1, #stops do
-            local mode = stops[i].mode or MODE_NORMAL
-            if mode ~= MODE_DISABLED and ((mode ~= MODE_HIDDEN and mode ~= MODE_FINAL_HIDDEN) or allow_hidden_stops) then
+            local mode = stops[i].mode and legacy_mode_translation[stops[i].mode] or MODE_NORMAL
+            if allow_hidden_stops or not stops[i].hidden then
                 r_i, r_stop = i, stops[i]
             end
-            if mode == MODE_FINAL or mode == MODE_FINAL_CONTINUE or mode == MODE_FINAL_HIDDEN then
+            if mode == MODE_FINAL then
                 break
             end
         end
@@ -388,22 +393,13 @@ end
 function al.get_stop_description(stop_data, next_stop_data)
     local s1, s2 = "", ""
     if stop_data ~= nil then
-        local mode = stop_data.mode
-        if mode ~= MODE_DISABLED and mode ~= MODE_HIDDEN and mode ~= MODE_FINAL_HIDDEN then
+        if not stop_data.hidden then
             s1 = get_station_name(stop_data.stn)
-            --[[
-            if
-                mode == MODE_FINAL or mode == MODE_FINAL_CONTINUE or
-                (next_stop_data ~= nil and next_stop_data.mode == MODE_FINAL_HIDDEN)
-            then
-                s2 = "Koncová zastávka"
-            end
-            ]]
         end
     end
     if next_stop_data ~= nil then
-        local mode = next_stop_data.mode
-        if mode ~= MODE_DISABLED and mode ~= MODE_HIDDEN and mode ~= MODE_FINAL_HIDDEN then
+        local mode = next_stop_data.mode and legacy_mode_translation[next_stop_data.mode] or MODE_NORMAL
+        if not next_stop_data.hidden then
             s2 = S("Next Stop: ")..get_station_name(next_stop_data.stn)
             if mode == MODE_REQUEST_STOP then
                 s2 = s2..S(" (on request)")
@@ -459,17 +455,12 @@ function al.get_delay_description(line_status, linevar_def, rwtime)
 
     if rwtime ~= nil then
         local expected_departure_next
-        for i = line_status.linevar_index + 1, #stops do
-            if stops[i] == nil then
-                break
-            else
-                local mode = stops[i].mode
-                if mode == nil or mode ~= MODE_DISABLED then
-                    local dep_time_i = al.get_relative_dep_time(linevar_def, i)
-					expected_departure_next = rwt.add(line_status.linevar_dep, dep_time_i)
-                    break
-                end
-            end
+        local i = line_status.linevar_index + 1
+		if stops[i] == nil then
+			-- do nothing
+        else
+			local dep_time_i = al.get_relative_dep_time(linevar_def, i)
+			expected_departure_next = rwt.add(line_status.linevar_dep, dep_time_i)
         end
         if expected_departure_next ~= nil then
             local delay2 = rwt.diff(expected_departure_next, rwtime)
@@ -496,15 +487,9 @@ end
 
 -- Test na módy MODE_FINAL*
 function al.is_final_mode(stop_mode)
-    return stop_mode ~= nil and simple_modes[stop_mode] == MODE_FINAL
+    return stop_mode ~= nil and legacy_mode_translation[stop_mode] == MODE_FINAL
 end
 local is_final_mode = al.is_final_mode
-
--- Test na skrytou zastávku. Vrací true, pokud zadaný mód neodpovídá skryté zastávce.
-function al.is_visible_mode(stop_mode)
-	return stop_mode == nil or (stop_mode ~= MODE_HIDDEN and stop_mode ~= MODE_FINAL_HIDDEN)
-end
-local is_visible_mode = al.is_visible_mode
 
 -- Pokud zadaná varianta linky existuje, vrátí:
 --      linevar_def, linevar_station
@@ -613,24 +598,27 @@ local function record_skipped_stops(train_id, linevar_def, linevar_index, next_i
 	local is_recording = linevar_def.recording == train_id
     if next_index > linevar_index + 1 then
         local skipped_stops = {}
-        for i = linevar_index + 1, next_index - 1 do
-		local mode = linevar_def.stops[i].mode or MODE_NORMAL
-			if mode ~= MODE_DISABLED then
-				table.insert(skipped_stops, linevar_def.stops[i].stn)
-			end
+		local i = linevar_index + 1
+        while i < next_index do
+			local stop = linevar_def.stops[i]
+			local mode = stop.mode and legacy_mode_translation[stop.mode] or MODE_NORMAL
+			table.insert(skipped_stops, stop.stn)
 			if is_recording then
-				-- in recording mode, set the stop to disabled always
-				linevar_def.stops[i].mode = MODE_DISABLED
-				core.log("action", "Timetable recording: Train "..train_id.." of line '"..linevar_def.name.."' skipped stop at '"..linevar_def.stops[i].stn.."', set to disabled")
+				-- in recording mode, remove the stop
+				table.remove(linevar_def.stops, i)
+				next_index = next_index - 1
+				core.log("action", "Timetable recording: Train "..train_id.." of line '"..linevar_def.name.."' skipped stop at '"..linevar_def.stops[i].stn.."', deleted")
+			else
+				i = i + 1
             end
         end
         if #skipped_stops > 0 then
             core.log("warning", "Train "..train_id.." of line '"..linevar_def.name.."' skipped "..#skipped_stops.." stops: "..
                 table.concat(skipped_stops, ", "))
         end
-        return #skipped_stops
+        return #skipped_stops, next_index
     else
-        return 0
+        return 0, next_index
     end
 end
 
@@ -659,21 +647,28 @@ function al.on_train_enter(pos, train_id, train, index)
         ls.last_enter = {stn = stn, encpos = pe, rwtime = rwtime}
     end
 	
+	local is_recording = (linevar_def ~= nil and linevar_def.recording == train_id)
+	
 	-- check if the train should stop
     local should_stop_result = should_stop(pos, stdata, train)
+	local proceed_without_stop = false
     if should_stop_result == nil then
-        return
+        proceed_without_stop = true
     elseif should_stop_result == "on_request" then
-		-- request stop and not requested. immediately depart on shortcut and consider through stop
-		-- note this branch is never taken for recording train because for these should_stop always gives true
+		-- request stop and not requested.
+		proceed_without_stop = true
+	end
+	if proceed_without_stop then
+		-- immediately depart on shortcut and consider through stop
         if linevar_def ~= nil and this_index ~= nil then
-			-- TODO: check if this still works as intended
-            local stop_def = assert(linevar_def.stops[this_index])
-            if stop_def.mode == nil or stop_def.mode ~= MODE_REQUEST_STOP then
-                error("Internal error: mode "..MODE_REQUEST_STOP.." expected, but the real mode is "..tostring(stop_def.mode).."!")
-            end
             assert(stn ~= "")
             record_skipped_stops(train_id, linevar_def, ls.linevar_index, this_index)
+			if is_recording and ls.last_depart then
+				-- record jtime
+				local jtime = rwt.diff(ls.last_depart.rwtime, rwtime)
+				linevar_def.stops[this_index].jtime = jtime
+				core.log("action", "Timetable recording: Train "..train_id.." of line '"..linevar_def.name.."' recorded travel time to '"..stn.."' (passing) = "..jtime)
+			end
             ls.linevar_index = this_index
             ls.linevar_last_dep = rwtime -- u zastávky na znamení se průjezd počítá jako odjezd
             ls.linevar_last_stn = stn
@@ -688,14 +683,13 @@ function al.on_train_enter(pos, train_id, train, index)
 
     ls.standing_at = pe
 	
-    if linevar_def == nil or this_index == nil or (linevar_def.stops[this_index].mode or MODE_NORMAL) ~= MODE_HIDDEN then
+    if linevar_def == nil or this_index == nil or not linevar_def.stops[this_index].hidden then
         -- reset request-stop flag
         ls.stop_request = nil
     end
 
     local can_start_line
-	local is_recording = (linevar_def ~= nil and linevar_def.recording == train_id)
-    if linevar_def == nil then
+	if linevar_def == nil then
         -- not on timetable
         can_start_line = true
     elseif this_index ~= nil then
@@ -709,20 +703,10 @@ function al.on_train_enter(pos, train_id, train, index)
 			linevar_def.stops[this_index].jtime = jtime
 			core.log("action", "Timetable recording: Train "..train_id.." of line '"..linevar_def.name.."' recorded travel time to '"..stn.."' = "..jtime)
 		end
-        local stop_smode = simple_modes[stop_def.mode or 0]
-        if stop_smode == MODE_NORMAL then
-            -- intermediate station
-            can_start_line = false
-            ls.linevar_index = this_index
-            ls.linevar_last_arr = rwtime
-			ls.linevar_last_dep = nil -- reset departure time
-            ls.linevar_last_stn = stn
-            
-			local next_stop_index, next_stop_data = al.get_next_stop(linevar_def, this_index)
-            train.text_inside = al.get_stop_description(linevar_def.stops[this_index], linevar_def.stops[next_stop_index or 0])
-        else
+		local stop_smode = stop_def.mode and legacy_mode_translation[stop_def.mode] or MODE_NORMAL
+        if stop_smode == MODE_FINAL then
             -- terminus station
-            can_start_line = stop_def.mode == MODE_FINAL_CONTINUE
+            can_start_line = true
             core.log("action", "Train "..train_id.." arrived at the final station "..stop_def.stn.." of linevar "..ls.linevar.." after "..rwt.diff(ls.linevar_dep, rwtime).." seconds.")
             train.text_inside = al.get_stop_description(linevar_def.stops[this_index])
             local current_passage = current_passages[train_id]
@@ -744,6 +728,16 @@ function al.on_train_enter(pos, train_id, train, index)
                 station = stn,
                 arrival = rwtime,
             }
+		else
+			-- intermediate station
+            can_start_line = false
+            ls.linevar_index = this_index
+            ls.linevar_last_arr = rwtime
+			ls.linevar_last_dep = nil -- reset departure time
+            ls.linevar_last_stn = stn
+            
+			local next_stop_index, next_stop_data = al.get_next_stop(linevar_def, this_index)
+            train.text_inside = al.get_stop_description(linevar_def.stops[this_index], linevar_def.stops[next_stop_index or 0])
         end
     else
         -- train is misguided?
@@ -912,7 +906,7 @@ function al.on_train_leave(pos, train_id, train, index)
         if
             linevar_def == nil or ls.linevar_index == nil or
             linevar_def.stops[ls.linevar_index] == nil or
-            (linevar_def.stops[ls.linevar_index].mode or MODE_NORMAL) ~= MODE_HIDDEN
+            not linevar_def.stops[ls.linevar_index].hidden
         then
             ls.stop_request = nil -- reset request stop flag
         end
@@ -1084,7 +1078,8 @@ local function predict_train_continue(line, stn, rc, departure, result)
     while stops[index] ~= nil do
         local stop = stops[index]
         local stdata = advtrains.lines.stations[stop.stn]
-        if stop.mode == MODE_FINAL or stop.mode == MODE_FINAL_CONTINUE or stop.mode == MODE_FINAL_HIDDEN then
+		local smode = stop.mode and legacy_mode_translation[stop.mode] or MODE_NORMAL
+        if smode == MODE_FINAL then
             -- koncová zastávka
 			local rel_dep = al.get_relative_dep_time(linevar_def, index)
             local arr = rwt.add(departure, dep_time)
@@ -1100,7 +1095,7 @@ local function predict_train_continue(line, stn, rc, departure, result)
             }
             table.insert(result, record)
             return
-        elseif stop.mode ~= MODE_DISABLED then
+        else
             -- mezilehlá zastávka
 			local rel_dep = al.get_relative_dep_time(linevar_def, index)
             local dep = rwt.add(departure, rel_dep)
@@ -1115,7 +1110,7 @@ local function predict_train_continue(line, stn, rc, departure, result)
                 dep_linevar_def = linevar_def,
                 dep_index = index,
                 delay = 0,
-                hidden = stop.mode == MODE_HIDDEN,
+                hidden = stop.hidden,
             })
         end
         index = index + 1
@@ -1169,14 +1164,15 @@ function al.predict_train(line_status, linevar_def, rwtime, allow_continue)
             dep_index = index,
             -- arr = nil, arr_index = nil, arr_linevar_def = nil,
             delay = delay,
-            hidden = stop.mode == MODE_HIDDEN
+            hidden = stop.hidden
         })
     end
     index = index + 1
     while stops[index] ~= nil do
         local stop = stops[index]
         local stdata = advtrains.lines.stations[stop.stn]
-        if stop.mode == MODE_FINAL or stop.mode == MODE_FINAL_CONTINUE or stop.mode == MODE_FINAL_HIDDEN then
+		local smode = stop.mode and legacy_mode_translation[stop.mode] or MODE_NORMAL
+        if smode == MODE_FINAL then
             -- koncová zastávka
 			local rel_dep = al.get_relative_dep_time(linevar_def, index)
             local arr = rwt.add(rwt.add(departure, rel_dep), delay)
@@ -1196,7 +1192,7 @@ function al.predict_train(line_status, linevar_def, rwtime, allow_continue)
                 predict_train_continue(linevar_def.continue_line, stop.stn, linevar_def.continue_rc, rwt.add(arr, (stop.wait or 10)), result)
             end
             break
-        elseif stop.mode ~= MODE_DISABLED then
+        else
             -- mezilehlá zastávka
 			local rel_dep = al.get_relative_dep_time(linevar_def, index)
             local dep = rwt.add(rwt.add(departure, rel_dep), delay)
@@ -1211,7 +1207,7 @@ function al.predict_train(line_status, linevar_def, rwtime, allow_continue)
                 dep_linevar_def = assert(linevar_def),
                 dep_index = index,
                 delay = delay,
-                hidden = stop.mode == MODE_HIDDEN,
+                hidden = stop.hidden,
             })
         end
         index = index + 1
@@ -1289,7 +1285,7 @@ function al.get_linevars_by_station(stn, track, options)
                         if
                             stop.stn == stn and
                             (track == nil or tostring(stop.track) == track) and
-                            (include_hidden_stops or is_visible_mode(stop.mode)) and
+                            (include_hidden_stops or not stop.hidden) and
                             ((not ignore_first_stop) or i ~= 1) and
                             ((not ignore_last_stop) or (not is_final_mode(stop.mode)))
                         then
