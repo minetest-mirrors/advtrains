@@ -933,10 +933,10 @@ local function get_jr_formspec(custom_state)
 			end
 			if i >= selected_stop_index then
 				if i == selected_stop_index then
-					base_dep = assert(r.dep)
+					base_dep = r.dep or 0
 					table.insert(formspec, "0,")
 				else
-					table.insert(formspec, (r.dep - base_dep)..",")
+					table.insert(formspec, ((r.dep or 0) - base_dep)..",")
 				end
 			else
 				table.insert(formspec, "    ,")

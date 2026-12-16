@@ -1184,11 +1184,11 @@ function al.predict_train(line_status, linevar_def, rwtime, allow_continue)
                 arr_linevar_def = linevar_def,
                 arr_index = index,
                 delay = delay,
-                hidden = stop.mode == MODE_FINAL_HIDDEN,
+                hidden = stop.hidden,
                 final = true,
             }
             table.insert(result, record)
-            if allow_continue and (linevar_def.continue_line or "") ~= "" and stop.mode == MODE_FINAL_CONTINUE then
+            if allow_continue and (linevar_def.continue_line or "") ~= "" then
                 predict_train_continue(linevar_def.continue_line, stop.stn, linevar_def.continue_rc, rwt.add(arr, (stop.wait or 10)), result)
             end
             break
